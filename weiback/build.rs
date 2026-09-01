@@ -20,7 +20,7 @@ use std::io::Cursor;
 use std::path::Path;
 
 use image::GenericImageView;
-use img_hash::{HashAlg, HasherConfig};
+use image_hasher::{HashAlg, HasherConfig};
 
 fn main() {
     println!("cargo:rerun-if-changed=resources/samples/invalid");
@@ -50,7 +50,7 @@ fn main() {
                 let file_data = fs::read(&path).expect("Read sample file failed");
 
                 // 使用 guess_format 自动识别，处理 SOI 标记缺失或格式不匹配
-                let reader = image::io::Reader::new(Cursor::new(&file_data))
+                let reader = image::ImageReader::new(Cursor::new(&file_data))
                     .with_guessed_format()
                     .expect("Cursor io error");
 

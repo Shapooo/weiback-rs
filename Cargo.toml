@@ -1,5 +1,5 @@
 [workspace]
-members = ["weiback", "tauri-app/src-tauri", "tools"]
+members = ["weiback", "tools"]
 resolver = "3"
 
 [workspace.package]
@@ -15,8 +15,8 @@ clap = { version = "4", features = ["derive"] }
 dirs = "6"
 futures = "0.3"
 itertools = "0.15"
-image = ">=0.21,<0.24"
-img_hash = "3.2"
+image = "0.25"
+image_hasher = "3.1"
 lazy_static = "1"
 log = "0.4"
 once_cell = "1"
@@ -24,11 +24,6 @@ regex = "1"
 reqwest = "0.13"
 sea-query = "1.0"
 sea-query-sqlx = { version = "0.9", features = ["sqlx-sqlite"]}
-tauri = "2"
-tauri-build = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-http = "2"
-tauri-plugin-opener = "2"
 toml = "1.1"
 tracing = "0.1"
 tracing-log = "0.2"

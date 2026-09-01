@@ -15,7 +15,7 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
 image = { workspace = true }
-img_hash = { workspace = true }
+image_hasher = { workspace = true }
 itertools = { workspace = true }
 lazy_static = { workspace = true }
 once_cell = { workspace = true }
@@ -50,4 +50,4 @@ internal-models = []
 
 [build-dependencies]
 image = { workspace = true }
-img_hash = { workspace = true }
+image_hasher = { workspace = true }
