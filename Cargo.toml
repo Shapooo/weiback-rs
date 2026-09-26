@@ -1,5 +1,5 @@
 [workspace]
-members = ["weiback", "tools"]
+members = ["weiback", "tools", "gpui-app"]
 resolver = "3"
 
 [workspace.package]
