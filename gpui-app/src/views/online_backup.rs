@@ -267,11 +267,7 @@ impl OnlineBackupView {
                         Button::new("backup-user")
                             .primary()
                             .w_full()
-                            .label(if self.busy_user {
-                                "任务进行中…"
-                            } else {
-                                "开始备份"
-                            })
+                            .label(busy_label(self.busy_user, "开始备份"))
                             .disabled(self.busy_user)
                             .on_click(move |_, window, cx: &mut App| {
                                 v.update(cx, |v, cx| v.start_user_backup(wh, window, cx));
@@ -299,11 +295,7 @@ impl OnlineBackupView {
                         Button::new("backup-fav")
                             .primary()
                             .w_full()
-                            .label(if self.busy_fav {
-                                "任务进行中…"
-                            } else {
-                                "开始备份"
-                            })
+                            .label(busy_label(self.busy_fav, "开始备份"))
                             .disabled(self.busy_fav)
                             .on_click(move |_, window, cx: &mut App| {
                                 fav_view
@@ -313,11 +305,7 @@ impl OnlineBackupView {
                     .child(
                         Button::new("unfav")
                             .w_full()
-                            .label(if self.busy_unfav {
-                                "任务进行中…"
-                            } else {
-                                "取消已备份收藏"
-                            })
+                            .label(busy_label(self.busy_unfav, "取消已备份收藏"))
                             .disabled(self.busy_unfav)
                             .on_click(move |_, _, cx: &mut App| {
                                 unfav_view.update(cx, |v, cx| v.cancel_favorites(unfav_window, cx));

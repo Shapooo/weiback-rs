@@ -21,7 +21,7 @@ use gpui_kit::{AppContext as _, *};
 use weiback::models::User;
 
 use crate::backend::BackendClient;
-use crate::components::ui::{busy_label, hint_line};
+use crate::components::ui::hint_line;
 
 /// 联想防抖间隔（对标 Tauri 版 300ms）。
 const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(300);
