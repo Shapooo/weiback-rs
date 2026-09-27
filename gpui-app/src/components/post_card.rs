@@ -284,15 +284,23 @@ impl PostCardView {
         h_flex()
             .gap_2()
             .items_center()
+            .flex_1()
+            .min_w_0()
             .child(avatar_el)
             .child(
                 v_flex()
-                    .child(div().text_sm().font_bold().child(name))
+                    .min_w_0()
+                    .child(div().text_sm().font_bold().truncate().child(name))
                     .child(
                         h_flex()
                             .gap_2()
                             .child(div().text_xs().child(short_time(post)))
-                            .child(div().text_xs().child(format!("id: {}", post.idstr))),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .truncate()
+                                    .child(format!("id: {}", post.idstr)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -303,7 +311,7 @@ impl PostCardView {
         let view = cx.entity();
         let wh = window.window_handle();
         let post = &self.info.post;
-        let mut row = h_flex().gap_1().items_center();
+        let mut row = h_flex().gap_1().items_center().flex_shrink_0();
         if !post.idstr.is_empty() {
             let v = view.clone();
             row = row.child(
@@ -448,6 +456,8 @@ impl Render for PostCardView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut body = v_flex().gap_2().child(
             h_flex()
+                .w_full()
+                .gap_2()
                 .items_start()
                 .justify_between()
                 .child(self.render_header(cx))
