@@ -13,10 +13,11 @@ use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use regex::Regex;
 use tracing::warn;
+use weiback::core::task::AttachedImage;
 use weiback::models::UrlStruct;
 use weiback::utils::{AT_EXPR, EMAIL_EXPR, EMOJI_EXPR, TOPIC_EXPR, URL_EXPR};
 
-use super::post_card::AsyncImage;
+use super::post_card::{AsyncImage, OnImage};
 
 /// 行内表情边长（约 1.2em，对标 Tauri 版）。
 pub(crate) const EMOJI_PX: f32 = 18.0;
@@ -200,10 +201,12 @@ fn link_span(id: impl Into<ElementId>, label: String, url: String, cx: &App) -> 
         .into_any_element()
 }
 
-/// 渲染分段为行内盒；`emojis` 为 `image_id → 表情 Entity`（由卡片持有）。
+/// 渲染分段为行内盒；`emojis` 为 `image_id → 表情 Entity`（由卡片持有）；
+/// `on_image` 为内嵌图点击（灯箱），缺省时仅记日志。
 pub fn render(
     segments: &[Segment],
     emojis: &HashMap<String, Entity<AsyncImage>>,
+    on_image: Option<OnImage>,
     cx: &App,
 ) -> AnyElement {
     let mut row = h_flex().flex_wrap().items_center();
@@ -213,17 +216,26 @@ pub fn render(
             Segment::Link { label, url } => {
                 link_span(("rich-link", i), label.clone(), url.clone(), cx)
             }
-            Segment::InlinePic { .. } => div()
-                .id(("rich-inline-pic", i))
-                .text_color(cx.theme().link)
-                .underline()
-                .cursor_pointer()
-                .on_click(|_, _, _: &mut App| {
-                    // TODO: 灯箱（阶段 3 第 4 项）落地后改为打开原图。
-                    warn!("inline pic viewer (unimplemented)");
-                })
-                .child("查看图片")
-                .into_any_element(),
+            Segment::InlinePic { pic_id } => {
+                let pic_id = pic_id.clone();
+                let on_image = on_image.clone();
+                div()
+                    .id(("rich-inline-pic", i))
+                    .text_color(cx.theme().link)
+                    .underline()
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx: &mut App| match on_image {
+                        Some(ref cb) => cb(
+                            AttachedImage::Normal { id: pic_id.clone() },
+                            window.window_handle(),
+                            cx,
+                        ),
+                        // TODO: 灯箱落地后改为打开原图（当前仅无回调时记日志）。
+                        None => warn!("inline pic viewer (unimplemented)"),
+                    })
+                    .child("查看图片")
+                    .into_any_element()
+            }
             Segment::At { name } => link_span(
                 ("rich-at", i),
                 format!("@{name}"),
@@ -253,11 +265,26 @@ pub fn render_preview(
     url_struct: Option<&UrlStruct>,
     inline_map: &HashMap<String, String>,
     emojis: &HashMap<String, Entity<AsyncImage>>,
+    on_image: Option<OnImage>,
     cx: &App,
 ) -> AnyElement {
     let segments = truncate(
         tokenize(text, emoji_map, url_struct, inline_map),
         PREVIEW_CHARS,
     );
-    render(&segments, emojis, cx)
+    render(&segments, emojis, on_image, cx)
+}
+
+/// 全文一行调用：分词 → 渲染（预览弹窗用，不截断）。
+pub fn render_full(
+    text: &str,
+    emoji_map: &HashMap<String, String>,
+    url_struct: Option<&UrlStruct>,
+    inline_map: &HashMap<String, String>,
+    emojis: &HashMap<String, Entity<AsyncImage>>,
+    on_image: Option<OnImage>,
+    cx: &App,
+) -> AnyElement {
+    let segments = tokenize(text, emoji_map, url_struct, inline_map);
+    render(&segments, emojis, on_image, cx)
 }

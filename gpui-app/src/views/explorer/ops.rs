@@ -10,7 +10,7 @@ use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::{ExplorerView, POSTS_PER_PAGE};
 use crate::backend::{BackendClient, notify_error};
-use crate::components::post_card::{OnDeleted, PostCardView};
+use crate::components::post_card::{OnDeleted, OnImage, OnPreview, PostCardView};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
 const MAX_CARD_IMAGES: usize = 3;
@@ -84,6 +84,14 @@ pub(crate) fn execute_query(
                     let on_deleted: OnDeleted = Rc::new(move |_card, wh, cx| {
                         ExplorerView::refresh_current(&refresh_view, wh, cx);
                     });
+                    let img_view = done.clone();
+                    let on_image: OnImage = Rc::new(move |image, wh, cx| {
+                        ExplorerView::open_lightbox(&img_view, image, wh, cx);
+                    });
+                    let pv_view = done.clone();
+                    let on_preview: OnPreview = Rc::new(move |card, wh, cx| {
+                        ExplorerView::open_preview(&pv_view, card, wh, cx);
+                    });
                     done.update(cx, |v, cx| {
                         v.total_items = paged.total_items;
                         v.page = page;
@@ -94,13 +102,15 @@ pub(crate) fn execute_query(
                             .into_iter()
                             .map(|info| {
                                 cx.new(|cx| {
-                                    PostCardView::new(
+                                    let mut card = PostCardView::new(
                                         info,
                                         MAX_CARD_IMAGES,
-                                        window,
                                         cx,
                                         Some(on_deleted.clone()),
-                                    )
+                                    );
+                                    card.set_on_image(on_image.clone());
+                                    card.set_on_preview(on_preview.clone());
+                                    card
                                 })
                             })
                             .collect();

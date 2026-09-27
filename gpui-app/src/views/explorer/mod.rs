@@ -12,7 +12,9 @@ mod ops;
 
 use ops::{CollectedFilters, execute_query};
 
+use gpui_kit::base::Dialog;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
 use gpui_kit::component::checkbox::Checkbox;
@@ -25,12 +27,14 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
-use weiback::core::task::{ExportJobOptions, ExportOutputConfig, SearchTerm};
+use weiback::core::task::{AttachedImage, ExportJobOptions, ExportOutputConfig, SearchTerm};
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, BackendResult, notify_error, notify_info, notify_success};
+use crate::components::lightbox::LightboxView;
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
@@ -69,6 +73,8 @@ pub struct ExplorerView {
     pub(crate) queried: bool,
     pub(crate) busy: bool,
     jump_input: Entity<InputState>,
+    preview: Option<Entity<PostCardView>>,
+    lightbox: Option<Entity<LightboxView>>,
     _subs: Vec<Subscription>,
 }
 
@@ -97,12 +103,14 @@ impl ExplorerView {
             queried: false,
             busy: false,
             jump_input: cx.new(|cx| InputState::new(window, cx).placeholder("页码")),
+            preview: None,
+            lightbox: None,
             _subs: Vec::new(),
         };
         let jump_wh = window.window_handle();
         this._subs.push(cx.subscribe(
             &this.jump_input,
-            move |this: &mut Self,
+            move |_: &mut Self,
                   _: Entity<InputState>,
                   event: &InputEvent,
                   cx: &mut Context<Self>| {
@@ -218,6 +226,146 @@ impl ExplorerView {
 
     fn total_pages(&self) -> u32 {
         (self.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32
+    }
+
+    /// 打开全文预览：按卡片内容建展开卡（全文 + 全部图，动作照常可用）。
+    pub(crate) fn open_preview(
+        view: &Entity<Self>,
+        card: WeakEntity<PostCardView>,
+        _wh: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        let Some(info) = card.update(cx, |c, _| c.post_info()).ok() else {
+            return;
+        };
+        let del_view = view.clone();
+        let img_view = view.clone();
+        let pv_view = view.clone();
+        let preview = cx.new(|cx| {
+            let mut card = PostCardView::new(
+                info,
+                usize::MAX,
+                cx,
+                Some(Rc::new(move |_c, wh, cx| {
+                    del_view.update(cx, |v, cx| {
+                        v.preview = None;
+                        cx.notify();
+                    });
+                    ExplorerView::refresh_current(&del_view, wh, cx);
+                })),
+            );
+            card.set_expanded(true);
+            card.set_on_image(Rc::new(move |image, wh, cx| {
+                ExplorerView::open_lightbox(&img_view, image, wh, cx);
+            }));
+            card.set_on_preview(Rc::new(move |card, wh, cx| {
+                ExplorerView::open_preview(&pv_view, card, wh, cx);
+            }));
+            card
+        });
+        view.update(cx, |v, cx| {
+            v.preview = Some(preview);
+            cx.notify();
+        });
+    }
+
+    /// 打开灯箱：按附图建全量加载视图。
+    pub(crate) fn open_lightbox(
+        view: &Entity<Self>,
+        image: AttachedImage,
+        _wh: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        let close_view = view.clone();
+        let entity = cx.new(|cx| {
+            let mut lb = LightboxView::new(image, cx);
+            lb.set_on_close(Rc::new(move |cx| {
+                close_view.update(cx, |v, cx| {
+                    v.lightbox = None;
+                    cx.notify();
+                });
+            }));
+            lb
+        });
+        view.update(cx, |v, cx| {
+            v.lightbox = Some(entity);
+            cx.notify();
+        });
+    }
+
+    /// 预览弹窗 + 灯箱（`base::Dialog` 受控开关，ESC/背景点击由框架处理）。
+    fn render_overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let vp = window.viewport_size();
+        let mut stack = div();
+        if let Some(preview) = &self.preview {
+            let preview = preview.clone();
+            let v = view.clone();
+            stack = stack.child(
+                Dialog::new(cx)
+                    .open(true)
+                    .close_on_escape(true)
+                    .close_on_backdrop_press(true)
+                    .on_open_change(move |open, _, _, cx: &mut App| {
+                        if !open {
+                            v.update(cx, |v, cx| {
+                                v.preview = None;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .backdrop(
+                        div()
+                            .size_full()
+                            .bg(hsla(0.0, 0.0, 0.0, 0.5))
+                            .into_any_element(),
+                    )
+                    .popup(
+                        v_flex()
+                            .popover_style(cx)
+                            .p_3()
+                            .gap_2()
+                            .w(px(600.))
+                            .max_h(px(f32::from(vp.height) * 0.9))
+                            .overflow_y_scrollbar()
+                            .id("preview-scroll")
+                            .child(preview.into_any_element()),
+                    ),
+            );
+        }
+        if let Some(lb) = &self.lightbox {
+            let lb = lb.clone();
+            let v = view.clone();
+            stack = stack.child(
+                Dialog::new(cx)
+                    .open(true)
+                    .close_on_escape(true)
+                    .close_on_backdrop_press(true)
+                    .on_open_change(move |open, _, _, cx: &mut App| {
+                        if !open {
+                            v.update(cx, |v, cx| {
+                                v.lightbox = None;
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .backdrop(
+                        div()
+                            .size_full()
+                            .bg(hsla(0.0, 0.0, 0.0, 0.85))
+                            .into_any_element(),
+                    )
+                    .popup(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_4()
+                            .child(lb.into_any_element()),
+                    ),
+            );
+        }
+        stack.into_any_element()
     }
 }
 
@@ -651,6 +799,9 @@ impl Render for ExplorerView {
         col = col.child(self.render_results(window, cx));
         if self.queried {
             col = col.child(self.render_status_row(window, cx));
+        }
+        if self.preview.is_some() || self.lightbox.is_some() {
+            col = col.child(self.render_overlays(window, cx));
         }
         col.into_any_element()
     }

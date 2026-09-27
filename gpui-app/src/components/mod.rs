@@ -1,3 +1,4 @@
+pub mod lightbox;
 pub mod post_card;
 pub mod rich_text;
 pub mod sidebar;

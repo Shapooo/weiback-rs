@@ -23,6 +23,7 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
+use image::GenericImageView as _;
 use tracing::{error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 
@@ -63,7 +64,16 @@ fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
     }))
 }
 
-fn attached_id(image: &AttachedImage) -> &str {
+/// 原图字节 ->（可渲染图片，自然尺寸）：灯箱缩放计算用，一次性解码。
+fn decode_image_full(bytes: Vec<u8>) -> Option<(Arc<Image>, (f32, f32))> {
+    let dims = image::load_from_memory(&bytes).ok().map(|d| {
+        let (w, h) = d.dimensions();
+        (w as f32, h as f32)
+    })?;
+    decode_image(bytes).map(|image| (image, dims))
+}
+
+pub(crate) fn attached_id(image: &AttachedImage) -> &str {
     match image {
         AttachedImage::LivePhoto { id, .. }
         | AttachedImage::VideoCover { id, .. }
@@ -82,6 +92,8 @@ enum ImageLoad {
 pub struct AsyncImage {
     state: ImageLoad,
     size_px: f32,
+    /// 原图自然尺寸（仅灯箱全量加载时解码，缩放计算用）。
+    natural: Option<(f32, f32)>,
 }
 
 impl AsyncImage {
@@ -108,7 +120,39 @@ impl AsyncImage {
                 ImageLoad::Loading
             }
         };
-        Self { state, size_px }
+        Self {
+            state,
+            size_px,
+            natural: None,
+        }
+    }
+
+    /// 原图加载（灯箱用）：同时解码自然尺寸供缩放计算。
+    pub fn new_full(blob_id: String, cx: &mut Context<Self>) -> Self {
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        cx.spawn(async move |weak, cx| {
+            let (state, natural) = match client.get_picture_blob(blob_id.clone()).await {
+                Ok(Some(bytes)) => match decode_image_full(bytes) {
+                    Some((image, dims)) => (ImageLoad::Loaded(image), Some(dims)),
+                    None => (ImageLoad::Failed, None),
+                },
+                _ => (ImageLoad::Failed, None),
+            };
+            cx.update(|cx| {
+                weak.update(cx, |v, cx| {
+                    v.state = state;
+                    v.natural = natural;
+                    cx.notify();
+                })
+                .ok();
+            });
+        })
+        .detach();
+        Self {
+            state: ImageLoad::Loading,
+            size_px: 0.0,
+            natural: None,
+        }
     }
 
     fn render_image(&self) -> AnyElement {
@@ -148,6 +192,29 @@ impl AsyncImage {
             _ => div().child(fallback.to_string()).into_any_element(),
         }
     }
+
+    /// 原图渲染（灯箱用）：按自然尺寸适配 `max` 盒，再乘缩放倍数。
+    pub(crate) fn render_full(&self, max_w: f32, max_h: f32, scale: f32) -> AnyElement {
+        match &self.state {
+            ImageLoad::Loaded(image) => {
+                let (w, h) = self.natural.unwrap_or((max_w, max_h));
+                // 只缩小不放大（对标浏览器 `max-width/height` 行为），缩放另乘。
+                let fit = (max_w / w).min(max_h / h).min(1.0) * scale;
+                img(ImageSource::Image(image.clone()))
+                    .w(px(w * fit))
+                    .h(px(h * fit))
+                    .into_any_element()
+            }
+            ImageLoad::Loading => div()
+                .text_color(rgb(0xffffff))
+                .child("加载中…")
+                .into_any_element(),
+            ImageLoad::Failed => div()
+                .text_color(rgb(0xffffff))
+                .child("图片加载失败")
+                .into_any_element(),
+        }
+    }
 }
 
 fn gray() -> Hsla {
@@ -164,6 +231,10 @@ fn short_time(post: &weiback::models::Post) -> String {
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
+/// 缩略图 / 内嵌图点击：父视图打开灯箱。
+pub type OnImage = Rc<dyn Fn(AttachedImage, gpui_kit::AnyWindowHandle, &mut App)>;
+/// 展开全文点击：父视图打开预览弹窗。
+pub type OnPreview = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
 
 /// 一张帖子卡片（展示 + 单卡操作，图片与表情为子 Entity）。
 pub struct PostCardView {
@@ -173,15 +244,18 @@ pub struct PostCardView {
     /// 表情 `image_id → Entity`（`emoji_map` 去重后建，渲染时查）。
     emojis: HashMap<String, Entity<AsyncImage>>,
     max_images: usize,
+    /// 展开模式：全文 + 全部图片（预览弹窗用）；收起为截断预览。
+    expanded: bool,
     confirm_delete: bool,
     on_deleted: Option<OnDeleted>,
+    on_image: Option<OnImage>,
+    on_preview: Option<OnPreview>,
 }
 
 impl PostCardView {
     pub fn new(
         info: PostInfo,
         max_images: usize,
-        _window: &mut Window,
         cx: &mut Context<Self>,
         on_deleted: Option<OnDeleted>,
     ) -> Self {
@@ -211,9 +285,32 @@ impl PostCardView {
             images,
             emojis,
             max_images,
+            expanded: false,
             confirm_delete: false,
             on_deleted,
+            on_image: None,
+            on_preview: None,
         }
+    }
+
+    /// 切换展开模式（预览弹窗创建后调用，首绘前无需 notify 也可）。
+    pub fn set_expanded(&mut self, expanded: bool) {
+        self.expanded = expanded;
+    }
+
+    /// 设置图片点击回调（缩略图 + 内嵌图 → 灯箱）。
+    pub fn set_on_image(&mut self, cb: OnImage) {
+        self.on_image = Some(cb);
+    }
+
+    /// 设置展开全文回调（→ 预览弹窗）。
+    pub fn set_on_preview(&mut self, cb: OnPreview) {
+        self.on_preview = Some(cb);
+    }
+
+    /// 卡片正文（读 `info` 克隆，预览弹窗创建展开卡时用）。
+    pub(crate) fn post_info(&self) -> PostInfo {
+        self.info.clone()
     }
 
     /// 重备份按钮逻辑：单帖入队。闭包里只调它。
@@ -350,6 +447,20 @@ impl PostCardView {
                     }),
             );
         }
+        if self.on_preview.is_some() && !self.expanded {
+            let v = view.clone();
+            row = row.child(
+                Button::new(("expand-post", post.id as u64))
+                    .ghost()
+                    .icon(Icon::new(IconName::Expand).small())
+                    .on_click(move |_, window, cx: &mut App| {
+                        let weak = v.downgrade();
+                        if let Some(cb) = v.read(cx).on_preview.clone() {
+                            cb(weak, window.window_handle(), cx);
+                        }
+                    }),
+            );
+        }
         row.into_any_element()
     }
 
@@ -406,7 +517,25 @@ impl PostCardView {
             .into_any_element()
     }
 
-    fn render_thumbnails(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thumbnails(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let wh = window.window_handle();
+        let on_image = self.on_image.clone();
+        // 点击缩略图 → 灯箱；无回调时保持纯展示。
+        let clickable = |id: String, image: &AttachedImage, inner: AnyElement| match &on_image {
+            Some(cb) => {
+                let cb = cb.clone();
+                let image = image.clone();
+                div()
+                    .id(id)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx: &mut App| {
+                        cb(image.clone(), wh, cx);
+                    })
+                    .child(inner)
+                    .into_any_element()
+            }
+            None => inner,
+        };
         let article = self
             .images
             .iter()
@@ -418,11 +547,20 @@ impl PostCardView {
                 .child(entity.read(cx).render_image())
                 .into_any_element();
         }
-        let shown: Vec<_> = self.images.iter().take(self.max_images).collect();
+        let shown: Vec<_> = if self.expanded {
+            self.images.iter().collect()
+        } else {
+            self.images.iter().take(self.max_images).collect()
+        };
         let remaining = self.images.len().saturating_sub(shown.len());
         let mut row = h_flex().gap_2().flex_wrap();
         for (image, entity) in shown {
-            let mut cell = v_flex().gap_1().child(entity.read(cx).render_image());
+            // 附图 id 全局唯一（后端 blob 键），直接做元素 id。
+            let el_id = format!("card-thumb-{}", attached_id(image));
+            let mut cell =
+                v_flex()
+                    .gap_1()
+                    .child(clickable(el_id, image, entity.read(cx).render_image()));
             match image {
                 AttachedImage::LivePhoto { .. } => {
                     cell = cell.child(div().text_xs().child("LIVE"));
@@ -466,14 +604,29 @@ impl Render for PostCardView {
         if self.confirm_delete {
             body = body.child(self.render_delete_confirm(window, cx));
         }
-        body = body.child(div().text_sm().child(rich_text::render_preview(
-            &self.info.post.text,
-            &self.info.emoji_map,
-            self.info.post.url_struct.as_ref(),
-            &self.info.inline_map,
-            &self.emojis,
-            cx,
-        )));
+        // 展开模式（预览弹窗）显示全文，否则截断预览。
+        let text_el = if self.expanded {
+            rich_text::render_full(
+                &self.info.post.text,
+                &self.info.emoji_map,
+                self.info.post.url_struct.as_ref(),
+                &self.info.inline_map,
+                &self.emojis,
+                self.on_image.clone(),
+                cx,
+            )
+        } else {
+            rich_text::render_preview(
+                &self.info.post.text,
+                &self.info.emoji_map,
+                self.info.post.url_struct.as_ref(),
+                &self.info.inline_map,
+                &self.emojis,
+                self.on_image.clone(),
+                cx,
+            )
+        };
+        body = body.child(div().text_sm().child(text_el));
         let mut card = GroupBox::new()
             .outline()
             .w_full()
@@ -486,19 +639,35 @@ impl Render for PostCardView {
                 .as_ref()
                 .map(|u| u.screen_name.clone())
                 .unwrap_or_else(|| "未知用户".to_string());
-            card = card.child(GroupBox::new().title(format!("@{name}")).child(
-                div().text_sm().child(rich_text::render_preview(
+            let rt_el = if self.expanded {
+                rich_text::render_full(
                     &retweeted.text,
                     &self.info.emoji_map,
                     retweeted.url_struct.as_ref(),
                     &self.info.inline_map,
                     &self.emojis,
+                    self.on_image.clone(),
                     cx,
-                )),
-            ));
+                )
+            } else {
+                rich_text::render_preview(
+                    &retweeted.text,
+                    &self.info.emoji_map,
+                    retweeted.url_struct.as_ref(),
+                    &self.info.inline_map,
+                    &self.emojis,
+                    self.on_image.clone(),
+                    cx,
+                )
+            };
+            card = card.child(
+                GroupBox::new()
+                    .title(format!("@{name}"))
+                    .child(div().text_sm().child(rt_el)),
+            );
         }
         if !self.images.is_empty() {
-            card = card.child(self.render_thumbnails(cx));
+            card = card.child(self.render_thumbnails(window, cx));
         }
         card.into_any_element()
     }
