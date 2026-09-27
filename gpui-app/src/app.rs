@@ -75,13 +75,6 @@ impl NavPage {
     }
 }
 
-/// 备份类型（对应原 UI 的备份类型下拉）。
-pub const BACKUP_TYPES: [&str; 5] = ["全部", "原创", "图片", "视频", "文章"];
-/// 正文搜索模式（对应原 UI 的模糊/严格下拉）。
-pub const SEARCH_MODES: [&str; 2] = ["模糊", "严格"];
-/// 图片清晰度（对应原 UI 设置页的清晰度下拉）。
-pub const QUALITIES: [&str; 7] = ["原始尺寸", "高", "中高", "中", "中低", "低", "缩略图"];
-
 pub struct WeibackApp {
     current: NavPage,
     sidebar_collapsed: bool,

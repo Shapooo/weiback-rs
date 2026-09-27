@@ -17,9 +17,11 @@ use gpui_kit::*;
 use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOptions};
 
 use super::common::is_wide;
-use crate::app::BACKUP_TYPES;
 use crate::backend::{BackendClient, notify_error, notify_success};
 use crate::components::user_selector::UserSelector;
+
+/// 备份类型下拉（顺序与 Tauri 版一致）。
+const BACKUP_TYPES: [&str; 5] = ["全部", "原创", "图片", "视频", "文章"];
 
 /// `BACKUP_TYPES` 下标 <-> `BackupType` 映射（顺序与 Tauri 版一致）。
 const BACKUP_TYPE_VALS: [BackupType; 5] = [

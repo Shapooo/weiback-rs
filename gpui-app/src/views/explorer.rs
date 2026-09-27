@@ -24,10 +24,12 @@ use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::common::is_wide;
-use crate::app::SEARCH_MODES;
 use crate::backend::{BackendClient, notify_error};
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
 use crate::components::user_selector::UserSelector;
+
+/// 正文搜索模式下拉。
+const SEARCH_MODES: [&str; 2] = ["模糊", "严格"];
 
 /// 与 Tauri 版一致：12 条/页，卡片内最多 3 张缩略图。
 const POSTS_PER_PAGE: u32 = 12;

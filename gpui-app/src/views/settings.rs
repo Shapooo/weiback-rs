@@ -21,8 +21,10 @@ use weiback::config::Config;
 use weiback::models::PictureDefinition;
 
 use super::common::is_wide;
-use crate::app::QUALITIES;
 use crate::backend::{BackendClient, notify_error, notify_success};
+
+/// 图片清晰度下拉（顺序与 Tauri 版一致）。
+const QUALITIES: [&str; 7] = ["原始尺寸", "高", "中高", "中", "中低", "低", "缩略图"];
 
 /// `QUALITIES` 下标 <-> `PictureDefinition` 映射（顺序与 Tauri 版一致）。
 const QUALITY_DEFS: [PictureDefinition; 7] = [
