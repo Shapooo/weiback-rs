@@ -164,6 +164,23 @@ impl ExplorerView {
         })
     }
 
+    /// 删除单卡后刷新当前页（卡片经 `on_deleted` 回调）。
+    pub(crate) fn refresh_current(
+        view: &Entity<Self>,
+        wh: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        let page = view.read(cx).page;
+        match view.read(cx).collect_filters(cx) {
+            Ok(filters) => execute_query(view.clone(), filters, page, wh, cx),
+            Err(msg) => {
+                let _ = wh.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "刷新失败", &msg);
+                });
+            }
+        }
+    }
+
     fn total_pages(&self) -> u32 {
         (self.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32
     }

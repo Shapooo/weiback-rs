@@ -2,13 +2,15 @@
 //!
 //! 纯逻辑，无渲染；通过 `Entity<ExplorerView>` 写回，与 `mod.rs` 的渲染分离。
 
+use std::rc::Rc;
+
 use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error};
 use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::{ExplorerView, POSTS_PER_PAGE};
 use crate::backend::{BackendClient, notify_error};
-use crate::components::post_card::PostCardView;
+use crate::components::post_card::{OnDeleted, PostCardView};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
 const MAX_CARD_IMAGES: usize = 3;
@@ -78,6 +80,10 @@ pub(crate) fn execute_query(
                         execute_query(done.clone(), filters.clone(), total_pages, wh, cx);
                         return;
                     }
+                    let refresh_view = done.clone();
+                    let on_deleted: OnDeleted = Rc::new(move |_card, wh, cx| {
+                        ExplorerView::refresh_current(&refresh_view, wh, cx);
+                    });
                     done.update(cx, |v, cx| {
                         v.total_items = paged.total_items;
                         v.page = page;
@@ -87,7 +93,15 @@ pub(crate) fn execute_query(
                             .posts
                             .into_iter()
                             .map(|info| {
-                                cx.new(|cx| PostCardView::new(info, MAX_CARD_IMAGES, window, cx))
+                                cx.new(|cx| {
+                                    PostCardView::new(
+                                        info,
+                                        MAX_CARD_IMAGES,
+                                        window,
+                                        cx,
+                                        Some(on_deleted.clone()),
+                                    )
+                                })
                             })
                             .collect();
                         cx.notify();

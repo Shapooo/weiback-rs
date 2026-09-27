@@ -1,23 +1,30 @@
-//! 帖子卡片 MVP：`PostInfo` -> 纯展示卡片。
+//! 帖子卡片：`PostInfo` -> 展示 + 单卡操作。
 //!
 //! 覆盖：头像（异步加载，失败回退用户名首字母）、用户名、时间 + id、
 //! 富文本正文（链接/@/话题/表情行内图，见 `rich_text`）、转发框、
 //! 缩略图行（异步加载 + LIVE/播放角标 + `+N`）。
+//! 操作：重备份 / 原文外链 / 删除（内联二次确认：取消/浅层/深层，
+//! 对标 Tauri 版删除对话框）；删除成功经 `on_deleted` 回调刷新列表。
 //!
-//! 未做（后续步骤）：操作按钮（重备份/原文/删除）、全文预览、大图、转发原图。
+//! 未做（后续步骤）：全文预览、大图、转发原图。
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::avatar::Avatar;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
-use weiback::core::task::{AttachedImage, PostInfo};
+use gpui_kit_assets::IconName;
+use tracing::{error, info};
+use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 
-use crate::backend::BackendClient;
+use crate::backend::{BackendClient, notify_error, notify_success};
 use crate::components::rich_text::{self, EMOJI_PX};
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
@@ -155,7 +162,10 @@ fn short_time(post: &weiback::models::Post) -> String {
         .collect()
 }
 
-/// 一张帖子卡片（展示态 Entity，图片与表情为子 Entity）。
+/// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
+pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
+
+/// 一张帖子卡片（展示 + 单卡操作，图片与表情为子 Entity）。
 pub struct PostCardView {
     info: PostInfo,
     avatar: Entity<AsyncImage>,
@@ -163,6 +173,8 @@ pub struct PostCardView {
     /// 表情 `image_id → Entity`（`emoji_map` 去重后建，渲染时查）。
     emojis: HashMap<String, Entity<AsyncImage>>,
     max_images: usize,
+    confirm_delete: bool,
+    on_deleted: Option<OnDeleted>,
 }
 
 impl PostCardView {
@@ -171,6 +183,7 @@ impl PostCardView {
         max_images: usize,
         _window: &mut Window,
         cx: &mut Context<Self>,
+        on_deleted: Option<OnDeleted>,
     ) -> Self {
         let avatar = cx.new(|cx| AsyncImage::new(info.avatar_id.clone(), AVATAR_PX, cx));
         let images = info
@@ -198,7 +211,60 @@ impl PostCardView {
             images,
             emojis,
             max_images,
+            confirm_delete: false,
+            on_deleted,
         }
+    }
+
+    /// 重备份按钮逻辑：单帖入队。闭包里只调它。
+    fn rebackup(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        let id = view.read(cx).info.post.id;
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        cx.spawn(async move |cx| {
+            let result = client.rebackup_post(id).await;
+            cx.update(|cx| {
+                let _ = wh.update(cx, |_, window, cx| match &result {
+                    Ok(()) => {
+                        info!("post rebackup enqueued: id={id}");
+                        notify_success(window, cx, "已加入重新备份队列")
+                    }
+                    Err(e) => {
+                        error!("post rebackup failed to start: {e}");
+                        notify_error(window, cx, "重新备份失败", e)
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 删除确认（浅层/深层）逻辑。闭包里只调它。
+    fn delete_post(&mut self, deep: bool, wh: gpui_kit::AnyWindowHandle, cx: &mut Context<Self>) {
+        let id = self.info.post.id;
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.confirm_delete = false;
+        cx.notify();
+        let weak = cx.entity().downgrade();
+        let on_deleted = self.on_deleted.clone();
+        cx.spawn(async move |_, cx| {
+            let result = client.delete_post(DeletePostOptions { id, deep }).await;
+            cx.update(|cx| {
+                let _ = wh.update(cx, |_, window, cx| match &result {
+                    Ok(()) => {
+                        info!("post deleted: id={id} deep={deep}");
+                        notify_success(window, cx, "帖子已删除");
+                        if let Some(cb) = on_deleted {
+                            cb(weak, wh, cx);
+                        }
+                    }
+                    Err(e) => {
+                        error!("delete post failed: {e}");
+                        notify_error(window, cx, "删除失败", e)
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -227,6 +293,106 @@ impl PostCardView {
                             .gap_2()
                             .child(div().text_xs().child(short_time(post)))
                             .child(div().text_xs().child(format!("id: {}", post.idstr))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 头部右侧操作：重备份 / 原文外链 / 删除（对标 Tauri 版卡片头部）。
+    fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let wh = window.window_handle();
+        let post = &self.info.post;
+        let mut row = h_flex().gap_1().items_center();
+        if !post.idstr.is_empty() {
+            let v = view.clone();
+            row = row.child(
+                Button::new(("rebackup-post", post.id as u64))
+                    .ghost()
+                    .icon(Icon::new(IconName::RefreshCw).small())
+                    .on_click(move |_, _, cx: &mut App| {
+                        Self::rebackup(&v, wh, cx);
+                    }),
+            );
+        }
+        if let Some(uid) = post.user.as_ref().map(|u| u.id)
+            && !post.idstr.is_empty()
+        {
+            let idstr = post.idstr.clone();
+            row = row.child(
+                Button::new(("open-post", post.id as u64))
+                    .ghost()
+                    .icon(Icon::new(IconName::ExternalLink).small())
+                    .on_click(move |_, _, cx: &mut App| {
+                        cx.open_url(&format!("https://weibo.com/{uid}/{idstr}"));
+                    }),
+            );
+        }
+        if !post.idstr.is_empty() {
+            let v = view.clone();
+            row = row.child(
+                Button::new(("delete-post", post.id as u64))
+                    .ghost()
+                    .icon(Icon::new(IconName::Trash).small())
+                    .on_click(move |_, _, cx: &mut App| {
+                        v.update(cx, |v, cx| {
+                            v.confirm_delete = true;
+                            cx.notify();
+                        });
+                    }),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// 删除二次确认行（取消/浅层/深层，文案对标 Tauri 版删除对话框）。
+    fn render_delete_confirm(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let wh = window.window_handle();
+        let id = self.info.post.id;
+        let is_retweet = self.info.post.retweeted_status.is_some();
+        let cancel_view = view.clone();
+        let shallow_view = view.clone();
+        let deep_view = view.clone();
+        v_flex()
+            .gap_2()
+            .child(div().text_sm().font_bold().child("确认删除"))
+            .child(div().text_sm().child(if is_retweet {
+                "这是一条转发帖。深层删除会同时删除原帖及所有转发；浅层删除只会删除这条转发并将其从收藏中移除。删除后无法撤回。"
+            } else {
+                "深层删除会删除这条帖子及所有转发；浅层删除只会删除这条帖子（如果无转发）。删除后无法撤回。"
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new(("delete-cancel", id as u64))
+                            .ghost()
+                            .label("取消")
+                            .on_click(move |_, _, cx: &mut App| {
+                                cancel_view.update(cx, |v, cx| {
+                                    v.confirm_delete = false;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new(("delete-shallow", id as u64))
+                            .label("浅层删除")
+                            .on_click(move |_, _, cx: &mut App| {
+                                shallow_view.update(cx, |v, cx| {
+                                    v.delete_post(false, wh, cx)
+                                });
+                            }),
+                    )
+                    .child(
+                        Button::new(("delete-deep", id as u64))
+                            .danger()
+                            .label("深层删除")
+                            .on_click(move |_, _, cx: &mut App| {
+                                deep_view.update(cx, |v, cx| v.delete_post(true, wh, cx));
+                            }),
                     ),
             )
             .into_any_element()
@@ -279,23 +445,31 @@ impl PostCardView {
 }
 
 impl Render for PostCardView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut card =
-            GroupBox::new()
-                .outline()
-                .w_full()
-                .min_w(px(CARD_MIN_WIDTH_PX))
-                .max_w(px(CARD_MAX_WIDTH_PX))
-                .child(v_flex().gap_2().child(self.render_header(cx)).child(
-                    div().text_sm().child(rich_text::render_preview(
-                        &self.info.post.text,
-                        &self.info.emoji_map,
-                        self.info.post.url_struct.as_ref(),
-                        &self.info.inline_map,
-                        &self.emojis,
-                        cx,
-                    )),
-                ));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = v_flex().gap_2().child(
+            h_flex()
+                .items_start()
+                .justify_between()
+                .child(self.render_header(cx))
+                .child(self.render_actions(window, cx)),
+        );
+        if self.confirm_delete {
+            body = body.child(self.render_delete_confirm(window, cx));
+        }
+        body = body.child(div().text_sm().child(rich_text::render_preview(
+            &self.info.post.text,
+            &self.info.emoji_map,
+            self.info.post.url_struct.as_ref(),
+            &self.info.inline_map,
+            &self.emojis,
+            cx,
+        )));
+        let mut card = GroupBox::new()
+            .outline()
+            .w_full()
+            .min_w(px(CARD_MIN_WIDTH_PX))
+            .max_w(px(CARD_MAX_WIDTH_PX))
+            .child(body);
         if let Some(retweeted) = &self.info.post.retweeted_status {
             let name = retweeted
                 .user
