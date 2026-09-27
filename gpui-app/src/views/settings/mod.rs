@@ -17,6 +17,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use tracing::debug;
 use weiback::config::Config;
 
 use super::common::is_wide;
@@ -118,7 +119,7 @@ impl SettingsView {
                 cx.update_entity(&view, |this, cx| {
                     let v = on_flip(this);
                     debug_assert_eq!(v, *new_value);
-                    println!("[stub] {id} -> {new_value}");
+                    debug!("{id} -> {new_value}");
                     cx.notify();
                 });
             })

@@ -4,6 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
+use tracing::warn;
 
 pub struct AboutView;
 
@@ -35,7 +36,8 @@ impl Render for AboutView {
                                             Button::new("check-update")
                                                 .label("检查更新")
                                                 .on_click(|_, _, _| {
-                                                    println!("[stub] check for updates");
+                                                    // TODO: 接更新检查（当前仅记录点击）。
+                                                    warn!("check for updates (unimplemented)");
                                                 }),
                                         )
                                         .child(
@@ -43,8 +45,9 @@ impl Render for AboutView {
                                                 .ghost()
                                                 .label("项目主页")
                                                 .on_click(|_, _, _| {
-                                                    println!(
-                                                        "[stub] open https://github.com/Shapooo/weiback-rs"
+                                                    // TODO: 用系统浏览器打开项目主页。
+                                                    warn!(
+                                                        "open https://github.com/Shapooo/weiback-rs (unimplemented)"
                                                     );
                                                 }),
                                         )
@@ -53,8 +56,9 @@ impl Render for AboutView {
                                                 .ghost()
                                                 .label("RELEASES")
                                                 .on_click(|_, _, _| {
-                                                    println!(
-                                                        "[stub] open https://github.com/Shapooo/weiback-rs/releases"
+                                                    // TODO: 用系统浏览器打开 releases 页。
+                                                    warn!(
+                                                        "open https://github.com/Shapooo/weiback-rs/releases (unimplemented)"
                                                     );
                                                 }),
                                         ),

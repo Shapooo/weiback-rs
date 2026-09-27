@@ -25,6 +25,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use tracing::warn;
 use weiback::core::task::SearchTerm;
 
 use super::common::is_wide;
@@ -340,21 +341,24 @@ impl ExplorerView {
                         Button::new("export-posts")
                             .label("导出为 HTML")
                             .on_click(|_, _, _| {
-                                println!("[stub] export_posts()");
+                                // TODO: 将当前筛选组装为导出任务（对标 Tauri 版导出对话框）。
+                                warn!("export_posts() (unimplemented)");
                             }),
                     )
                     .child(
                         Button::new("rebackup-posts")
                             .label("重新备份筛选结果")
                             .on_click(|_, _, _| {
-                                println!("[stub] rebackup_posts()");
+                                // TODO: 将当前筛选组装为重备份任务。
+                                warn!("rebackup_posts() (unimplemented)");
                             }),
                     )
                     .child(
                         Button::new("rebackup-missing")
                             .label("重新备份缺失图片")
                             .on_click(|_, _, _| {
-                                println!("[stub] rebackup_missing_images()");
+                                // TODO: 将当前筛选组装为缺失图片重备份任务。
+                                warn!("rebackup_missing_images() (unimplemented)");
                             }),
                     ),
             )

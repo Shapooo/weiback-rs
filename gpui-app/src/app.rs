@@ -1,12 +1,10 @@
 //! 根 Entity：只保留页面分发 + 侧边栏折叠状态。
 //! 各页面的输入框、选项等状态由各视图 Entity 自己持有（见 `views/`）。
-//!
-//! 本阶段为纯 UI 雏形：不与后端 `Core` 交互，所有操作均为 stub，
-//! 点击按钮 / 切换页面时仅在终端打印对应消息。
 
 use gpui_kit::component::sidebar::SidebarToggleButton;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
+use tracing::debug;
 
 use crate::components::sidebar::render_sidebar;
 use crate::views::about::AboutView;
@@ -88,7 +86,7 @@ pub struct WeibackApp {
 
 impl WeibackApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        println!("[stub] WeibackApp created, route=/online-backup");
+        debug!("WeibackApp created, route=/online-backup");
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
@@ -104,7 +102,7 @@ impl WeibackApp {
     pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
         if self.current != page {
             self.current = page;
-            println!("[stub] navigate to {} ({})", page.title(), page.route());
+            debug!("navigate to {} ({})", page.title(), page.route());
             cx.notify();
         }
     }
@@ -142,10 +140,7 @@ impl Render for WeibackApp {
                                     .collapsed(self.sidebar_collapsed)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sidebar_collapsed = !this.sidebar_collapsed;
-                                        println!(
-                                            "[stub] sidebar collapsed={}",
-                                            this.sidebar_collapsed
-                                        );
+                                        debug!("sidebar collapsed={}", this.sidebar_collapsed);
                                         cx.notify();
                                     })),
                             )
