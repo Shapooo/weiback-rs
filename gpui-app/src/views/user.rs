@@ -50,6 +50,100 @@ impl UserView {
         self.busy = busy;
         cx.notify();
     }
+
+    fn back_to_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.phase = LoginPhase::Phone;
+        self.busy = false;
+        self.code_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// 校验手机号 → 发验证码 → 切到验证码阶段。闭包里只调它。
+    fn request_sms_code(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let phone = self.phone_input.read(cx).value().trim().to_string();
+        if !is_valid_phone(&phone) {
+            notify_error(
+                window,
+                cx,
+                "手机号有误",
+                "请输入 11 位数字手机号（以 1 开头）",
+            );
+            return;
+        }
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.set_busy(true, cx);
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = client.get_sms_code(phone.clone()).await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match result {
+                    Ok(()) => {
+                        done.update(cx, |v, cx| {
+                            v.phase = LoginPhase::Code {
+                                phone: phone.clone(),
+                            };
+                            v.busy = false;
+                            cx.notify();
+                        });
+                        notify_success(window, cx, &format!("验证码已发送至 {phone}"));
+                    }
+                    Err(e) => {
+                        done.update(cx, |v, cx| {
+                            v.busy = false;
+                            cx.notify();
+                        });
+                        notify_error(window, cx, "发送验证码失败", &e);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 读 OTP → 登录 → 切到已登录态。闭包里只调它。
+    fn submit_login(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let code = self.code_input.read(cx).value().to_string();
+        if code.chars().count() != 6 {
+            return;
+        }
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.set_busy(true, cx);
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = client.login(code).await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match result {
+                    Ok(user) => {
+                        let name = user.screen_name.clone();
+                        done.update(cx, |v, cx| {
+                            v.phase = LoginPhase::LoggedIn { user };
+                            v.busy = false;
+                            cx.notify();
+                        });
+                        notify_success(window, cx, &format!("欢迎回来，{name}"));
+                    }
+                    Err(e) => {
+                        done.update(cx, |v, cx| {
+                            v.busy = false;
+                            cx.notify();
+                        });
+                        notify_error(window, cx, "登录失败", &e);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
 }
 
 fn is_valid_phone(phone: &str) -> bool {
@@ -135,56 +229,9 @@ impl UserView {
                         })
                         .disabled(busy)
                         .on_click(move |_, window, cx: &mut App| {
-                            let phone = view
-                                .read(cx)
-                                .phone_input
-                                .read(cx)
-                                .value()
-                                .trim()
-                                .to_string();
-                            if !is_valid_phone(&phone) {
-                                notify_error(
-                                    window,
-                                    cx,
-                                    "手机号有误",
-                                    "请输入 11 位数字手机号（以 1 开头）",
-                                );
-                                return;
-                            }
-                            let client: BackendClient =
-                                cx.read_global(|c: &BackendClient, _| c.clone());
-                            view.update(cx, |v, cx| v.set_busy(true, cx));
-                            let done = view.clone();
-                            cx.spawn(async move |cx| {
-                                let result = client.get_sms_code(phone.clone()).await;
-                                cx.update(|cx| {
-                                    let _ =
-                                        window_handle.update(cx, |_, window, cx| match result {
-                                            Ok(()) => {
-                                                done.update(cx, |v, cx| {
-                                                    v.phase = LoginPhase::Code {
-                                                        phone: phone.clone(),
-                                                    };
-                                                    v.busy = false;
-                                                    cx.notify();
-                                                });
-                                                notify_success(
-                                                    window,
-                                                    cx,
-                                                    &format!("验证码已发送至 {phone}"),
-                                                );
-                                            }
-                                            Err(e) => {
-                                                done.update(cx, |v, cx| {
-                                                    v.busy = false;
-                                                    cx.notify();
-                                                });
-                                                notify_error(window, cx, "发送验证码失败", &e);
-                                            }
-                                        });
-                                });
-                            })
-                            .detach();
+                            view.update(cx, |v, cx| {
+                                v.request_sms_code(window_handle, window, cx)
+                            });
                         }),
                 ),
             )
@@ -217,13 +264,7 @@ impl UserView {
                                     .ghost()
                                     .label("‹ 返回")
                                     .on_click(move |_, window, cx: &mut App| {
-                                        back_view.update(cx, |v, cx| {
-                                            v.phase = LoginPhase::Phone;
-                                            v.busy = false;
-                                            v.code_input
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            cx.notify();
-                                        });
+                                        back_view.update(cx, |v, cx| v.back_to_phone(window, cx));
                                     }),
                             )
                             .child(div().text_sm().child(format!("验证码已发送至 {phone}"))),
@@ -236,44 +277,7 @@ impl UserView {
                             .label(if busy { "登录中…" } else { "登录" })
                             .disabled(busy)
                             .on_click(move |_, _, cx: &mut App| {
-                                let code =
-                                    login_view.read(cx).code_input.read(cx).value().to_string();
-                                if code.chars().count() != 6 {
-                                    return;
-                                }
-                                let client: BackendClient =
-                                    cx.read_global(|c: &BackendClient, _| c.clone());
-                                login_view.update(cx, |v, cx| v.set_busy(true, cx));
-                                let done = login_view.clone();
-                                cx.spawn(async move |cx| {
-                                    let result = client.login(code).await;
-                                    cx.update(|cx| {
-                                        let _ =
-                                            login_window.update(cx, |_, window, cx| match result {
-                                                Ok(user) => {
-                                                    let name = user.screen_name.clone();
-                                                    done.update(cx, |v, cx| {
-                                                        v.phase = LoginPhase::LoggedIn { user };
-                                                        v.busy = false;
-                                                        cx.notify();
-                                                    });
-                                                    notify_success(
-                                                        window,
-                                                        cx,
-                                                        &format!("欢迎回来，{name}"),
-                                                    );
-                                                }
-                                                Err(e) => {
-                                                    done.update(cx, |v, cx| {
-                                                        v.busy = false;
-                                                        cx.notify();
-                                                    });
-                                                    notify_error(window, cx, "登录失败", &e);
-                                                }
-                                            });
-                                    });
-                                })
-                                .detach();
+                                login_view.update(cx, |v, cx| v.submit_login(login_window, cx));
                             }),
                     ),
             )
