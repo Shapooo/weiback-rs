@@ -1,10 +1,10 @@
 //! 在线备份页：用户备份 + 收藏备份，对标 Tauri 版 `OnlineBackup.tsx`。
 //!
-//! - 用户备份：用户名/UID 双模式输入（500ms 防抖联想，唯一匹配显示提示），
+//! - 用户备份：单输入框 + 即时下拉候选（用户名前缀匹配），无选中纯数字按 UID，
 //!   空输入默认备份当前登录用户；备份类型 + 页数；提交走 Actor，成功/失败上屏。
 //! - 收藏备份：页数 + 开始备份；取消已备份收藏。
 //!
-//! 未接入（后续）：用户名下拉候选框（需 ComboBox）、全局任务运行时禁用按钮
+//! 未接入（后续）：全局任务运行时禁用按钮
 //! （目前靠后端单任务互斥报错 + 本地 busy 禁用）、回车提交。
 
 use gpui_kit::component::Disableable as _;
@@ -19,7 +19,7 @@ use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOpt
 use super::common::is_wide;
 use crate::app::BACKUP_TYPES;
 use crate::backend::{BackendClient, notify_error, notify_success};
-use crate::components::user_selector::{UserSelector, lookup_hint};
+use crate::components::user_selector::UserSelector;
 
 /// `BACKUP_TYPES` 下标 <-> `BackupType` 映射（顺序与 Tauri 版一致）。
 const BACKUP_TYPE_VALS: [BackupType; 5] = [
@@ -106,8 +106,8 @@ impl Render for OnlineBackupView {
         let user_card = GroupBox::new().outline().title("用户备份").child(
             v_flex()
                 .gap_3()
-                .child(self.selector.read(cx).render_input())
-                .child(self.selector.read(cx).render_hint())
+                .child(UserSelector::render_input(&self.selector, cx))
+                .child(self.selector.read(cx).render_hint(cx))
                 .child(Select::new(&self.backup_type_select).w_full())
                 .child(Input::new(&self.user_pages_input))
                 .child({
@@ -120,16 +120,24 @@ impl Render for OnlineBackupView {
                         .disabled(self.busy_user)
                         .on_click(move |_, _, cx: &mut App| {
                             let selector = v.read(cx).selector.clone();
-                            let (mode_idx, text) = {
-                                let s = selector.read(cx);
-                                (s.mode_idx(), s.input_text(cx))
-                            };
+                            // 选择器内同步解析：选中 → id；无选中纯数字 → UID；
+                            // 空 → 回退登录用户；无选中非数字 → 拦截。
+                            let resolved = selector.read(cx).resolve_uid(cx);
                             let backup_type = BACKUP_TYPE_VALS[v.read(cx).backup_type_idx];
                             let num_pages = match parse_pages(&v.read(cx).user_pages_input, cx) {
                                 Ok(n) => n,
                                 Err(msg) => {
                                     let _ = wh.update(cx, |_, window, cx| {
                                         notify_error(window, cx, "备份页数有误", &msg);
+                                    });
+                                    return;
+                                }
+                            };
+                            let uid_opt = match resolved {
+                                Ok(uid) => uid,
+                                Err(msg) => {
+                                    let _ = wh.update(cx, |_, window, cx| {
+                                        notify_error(window, cx, "备份失败", &msg);
                                     });
                                     return;
                                 }
@@ -142,31 +150,7 @@ impl Render for OnlineBackupView {
                             });
                             let done = v.clone();
                             cx.spawn(async move |cx| {
-                                // 提交时重新解析，避免“输入完立刻点击”撞上防抖窗口。
-                                let uid = match lookup_hint(&client, mode_idx, &text).await {
-                                    (_, Some(uid)) => Some(uid),
-                                    (_, None) if text.is_empty() => None,
-                                    (hint, None) => {
-                                        let msg = if hint.is_empty() {
-                                            "无法解析该用户".to_string()
-                                        } else {
-                                            hint
-                                        };
-                                        cx.update(|cx| {
-                                            let _ = wh.update(cx, |_, window, cx| {
-                                                notify_error(window, cx, "备份失败", &msg);
-                                            });
-                                        });
-                                        cx.update(|cx| {
-                                            done.update(cx, |v, cx| {
-                                                v.busy_user = false;
-                                                cx.notify();
-                                            });
-                                        });
-                                        return;
-                                    }
-                                };
-                                let uid = match uid {
+                                let uid = match uid_opt {
                                     Some(uid) => uid,
                                     None => match client.login_state().await {
                                         Ok(Some(user)) => user.id,

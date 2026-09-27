@@ -27,7 +27,7 @@ use super::common::is_wide;
 use crate::app::SEARCH_MODES;
 use crate::backend::{BackendClient, notify_error};
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
-use crate::components::user_selector::{UserSelector, lookup_hint};
+use crate::components::user_selector::UserSelector;
 
 /// 与 Tauri 版一致：12 条/页，卡片内最多 3 张缩略图。
 const POSTS_PER_PAGE: u32 = 12;
@@ -116,12 +116,9 @@ impl ExplorerView {
         this
     }
 
-    /// 从表单组装筛选（用户解析是异步的，在查询延续里做）。
-    fn collect_filters(&self, cx: &App) -> CollectedFilters {
-        let (user_text, user_mode_idx) = {
-            let s = self.selector.read(cx);
-            (s.input_text(cx), s.mode_idx())
-        };
+    /// 从表单组装筛选。用户已在选择器内同步解析，失败直接返回错误信息。
+    fn collect_filters(&self, cx: &App) -> Result<CollectedFilters, String> {
+        let user_id = self.selector.read(cx).resolve_uid(cx)?;
         let search_text = self.search_input.read(cx).value().trim().to_string();
         let search_term = if search_text.is_empty() {
             None
@@ -145,15 +142,14 @@ impl ExplorerView {
             ),
             _ => (None, None),
         };
-        CollectedFilters {
-            user_text,
-            user_mode_idx,
+        Ok(CollectedFilters {
+            user_id,
             search_term,
             start_date,
             end_date,
             is_favorited: self.fav_only,
             reverse_order: self.reverse_result,
-        }
+        })
     }
 
     fn total_pages(&self) -> u32 {
@@ -163,8 +159,7 @@ impl ExplorerView {
 
 #[derive(Clone, Default)]
 struct CollectedFilters {
-    user_text: String,
-    user_mode_idx: usize,
+    user_id: Option<i64>,
     search_term: Option<SearchTerm>,
     start_date: Option<i64>,
     end_date: Option<i64>,
@@ -189,43 +184,15 @@ fn execute_query(
     let done = view.clone();
     let wh = window_handle;
     cx.spawn(async move |cx| {
-        let user_id = if filters.user_text.is_empty() {
-            Ok(None)
-        } else {
-            match lookup_hint(&client, filters.user_mode_idx, &filters.user_text).await {
-                (_, Some(uid)) => Ok(Some(uid)),
-                (hint, None) => Err(if hint.is_empty() {
-                    "无法解析该用户".to_string()
-                } else {
-                    hint
-                }),
-            }
-        };
-        let query = match user_id {
-            Ok(user_id) => PostQuery {
-                user_id,
-                start_date: filters.start_date,
-                end_date: filters.end_date,
-                search_term: filters.search_term.clone(),
-                is_favorited: filters.is_favorited,
-                reverse_order: filters.reverse_order,
-                page,
-                posts_per_page: POSTS_PER_PAGE,
-            },
-            Err(msg) => {
-                cx.update(|cx| {
-                    let _ = wh.update(cx, |_, window, cx| {
-                        notify_error(window, cx, "查询失败", &msg);
-                    });
-                });
-                cx.update(|cx| {
-                    done.update(cx, |v, cx| {
-                        v.busy = false;
-                        cx.notify();
-                    });
-                });
-                return;
-            }
+        let query = PostQuery {
+            user_id: filters.user_id,
+            start_date: filters.start_date,
+            end_date: filters.end_date,
+            search_term: filters.search_term.clone(),
+            is_favorited: filters.is_favorited,
+            reverse_order: filters.reverse_order,
+            page,
+            posts_per_page: POSTS_PER_PAGE,
         };
         let result = client.query_posts(query).await;
         cx.update(|cx| {
@@ -307,7 +274,11 @@ impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
 
-        let user_field = self.selector.read(cx).render_input();
+        let user_field = UserSelector::render_input(&self.selector, cx);
+        let user_cell = v_flex()
+            .gap_1()
+            .child(user_field)
+            .child(self.selector.read(cx).render_hint(cx));
         let search_field = Input::new(&self.search_input).pl_0().prefix(
             div().w(px(90.)).child(
                 Select::new(&self.search_mode_select)
@@ -323,7 +294,7 @@ impl Render for ExplorerView {
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().min_w(px(280.)).child(user_field))
+                        .child(div().flex_1().min_w(px(280.)).child(user_cell))
                         .child(div().flex_1().min_w(px(280.)).child(search_field)),
                 )
                 .child(range_field)
@@ -331,7 +302,7 @@ impl Render for ExplorerView {
         } else {
             v_flex()
                 .gap_3()
-                .child(user_field)
+                .child(user_cell)
                 .child(search_field)
                 .child(range_field)
                 .into_any_element()
@@ -384,14 +355,20 @@ impl Render for ExplorerView {
                                     .on_click(move |_, _, cx: &mut App| {
                                         // 沿用当前页码，不强制回第 1 页。
                                         let page = query_view.read(cx).page;
-                                        let filters = query_view.read(cx).collect_filters(cx);
-                                        execute_query(
-                                            query_view.clone(),
-                                            filters,
-                                            page,
-                                            query_window,
-                                            cx,
-                                        );
+                                        match query_view.read(cx).collect_filters(cx) {
+                                            Ok(filters) => execute_query(
+                                                query_view.clone(),
+                                                filters,
+                                                page,
+                                                query_window,
+                                                cx,
+                                            ),
+                                            Err(msg) => {
+                                                let _ = query_window.update(cx, |_, window, cx| {
+                                                    notify_error(window, cx, "查询失败", &msg);
+                                                });
+                                            }
+                                        }
                                     }),
                             )
                             .child({
@@ -501,14 +478,20 @@ impl Render for ExplorerView {
                         .current_page(current)
                         .total_pages(total)
                         .on_click(move |page, _, cx: &mut App| {
-                            let filters = page_view.read(cx).collect_filters(cx);
-                            execute_query(
-                                page_view.clone(),
-                                filters,
-                                *page as u32,
-                                page_window,
-                                cx,
-                            );
+                            match page_view.read(cx).collect_filters(cx) {
+                                Ok(filters) => execute_query(
+                                    page_view.clone(),
+                                    filters,
+                                    *page as u32,
+                                    page_window,
+                                    cx,
+                                ),
+                                Err(msg) => {
+                                    let _ = page_window.update(cx, |_, window, cx| {
+                                        notify_error(window, cx, "查询失败", &msg);
+                                    });
+                                }
+                            }
                         }),
                 ),
         );

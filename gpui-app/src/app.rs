@@ -75,8 +75,6 @@ impl NavPage {
     }
 }
 
-/// 用户搜索框的模式：用户名 / UID（对应原 UI 输入框内的 selector）。
-pub const USER_MODES: [&str; 2] = ["用户名", "UID"];
 /// 备份类型（对应原 UI 的备份类型下拉）。
 pub const BACKUP_TYPES: [&str; 5] = ["全部", "原创", "图片", "视频", "文章"];
 /// 正文搜索模式（对应原 UI 的模糊/严格下拉）。
