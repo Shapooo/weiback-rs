@@ -18,12 +18,11 @@ use weiback::core::task::{AttachedImage, PostInfo};
 
 use crate::backend::BackendClient;
 
-/// 卡片宽度上下限：宫格子项 `w(MIN) + flex_auto + min/max`，
-/// 列数与宽度全部由 flex 换行自动决定——加宽先撑满到 MAX 再加列
-/// （宽度回落），变窄先缩到 MIN 再减列（宽度回升）。
-/// MIN/MAX 间有 200px 余量，保证 n≥2 时按份宽度恒 ≤MAX，无死区。
+/// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
+/// 列数公式见 explorer 的 `column_count`，与这里的 MIN/GAP 配对。
 pub const CARD_MIN_WIDTH_PX: f32 = 320.0;
 pub const CARD_MAX_WIDTH_PX: f32 = 520.0;
+pub const CARD_GRID_GAP_PX: f32 = 12.0;
 
 /// 缩略图边长（与 Tauri 版一致）。
 const THUMBNAIL_PX: f32 = 70.0;
@@ -257,8 +256,7 @@ impl Render for PostCardView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut card = GroupBox::new()
             .outline()
-            .w(px(CARD_MIN_WIDTH_PX))
-            .flex_auto()
+            .w_full()
             .min_w(px(CARD_MIN_WIDTH_PX))
             .max_w(px(CARD_MAX_WIDTH_PX))
             .child(

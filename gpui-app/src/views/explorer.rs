@@ -25,11 +25,24 @@ use super::common::{is_wide, mode_prefix, user_search_input};
 use super::online_backup::lookup_hint;
 use crate::app::{SEARCH_MODES, USER_MODES};
 use crate::backend::{BackendClient, notify_error};
-use crate::components::post_card::PostCardView;
+use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
 
 /// 与 Tauri 版一致：12 条/页，卡片内最多 3 张缩略图。
 const POSTS_PER_PAGE: u32 = 12;
 const MAX_CARD_IMAGES: usize = 3;
+/// 内容区宽度估算：视口减侧边栏（展开 220；折叠 48，此时少算列偏安全，
+/// 卡片只会更宽不会溢出）减右列 p_5 两侧内边距。
+const SIDEBAR_WIDTH_PX: f32 = 220.0;
+const PAGE_PADDING_X_PX: f32 = 40.0;
+
+/// 瀑布流列数：按 MIN 宽度能装下几列就算几列（不超过卡片数）。
+fn column_count(window: &Window, card_count: usize) -> usize {
+    let viewport_w: f32 = window.viewport_size().width.into();
+    let content = (viewport_w - SIDEBAR_WIDTH_PX - PAGE_PADDING_X_PX).max(0.0);
+    let by_width =
+        ((content + CARD_GRID_GAP_PX) / (CARD_MIN_WIDTH_PX + CARD_GRID_GAP_PX)).floor() as usize;
+    by_width.max(1).min(card_count.max(1))
+}
 
 pub struct ExplorerView {
     user_input: Entity<InputState>,
@@ -378,16 +391,21 @@ impl Render for ExplorerView {
             format!("共 {} 条", self.total_items)
         };
         col = col.child(div().text_sm().child(header));
-        let mut grid = h_flex().gap_3().flex_wrap().items_start();
-        for card in &self.cards {
-            grid = grid.child(card.clone().into_any_element());
+        let mut grid = h_flex().gap_3().items_start().w_full().flex_1().min_h_0();
+        // 瀑布流：轮询分列，各列独立堆叠，行间不对齐。
+        let n = column_count(window, self.cards.len());
+        let mut buckets: Vec<Vec<Entity<PostCardView>>> = (0..n).map(|_| Vec::new()).collect();
+        for (i, card) in self.cards.iter().enumerate() {
+            buckets[i % n].push(card.clone());
         }
-        col = col.child(
-            grid.flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .id("explorer-post-grid"),
-        );
+        for bucket in buckets {
+            let mut column = v_flex().gap_3().flex_1().min_w_0();
+            for card in bucket {
+                column = column.child(card.into_any_element());
+            }
+            grid = grid.child(column);
+        }
+        col = col.child(grid.overflow_y_scrollbar().id("explorer-post-columns"));
         let status = if !self.queried {
             String::new()
         } else {
