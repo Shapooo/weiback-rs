@@ -14,7 +14,7 @@ use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::{App, Global};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
 
 use weiback::builder::CoreBuilder;
@@ -307,15 +307,32 @@ pub fn tokio_handle() -> tokio::runtime::Handle {
 }
 
 /// actor 主循环：跑在 tokio 上，独占执行所有 `Core` 调用。
-async fn actor_loop(core: Arc<Core>, mut rx: UnboundedReceiver<BackendCommand>) {
+///
+/// `session_ready` 是会话恢复的门控：恢复任务（文件 + 可能的网络刷新）
+/// 与命令处理并发跑，但会话相关命令会等恢复完成再执行，避免
+/// `login_state` 在恢复完成前返回 `None` 的竞态。
+async fn actor_loop(
+    core: Arc<Core>,
+    mut rx: UnboundedReceiver<BackendCommand>,
+    mut session_ready: watch::Receiver<bool>,
+) {
     while let Some(cmd) = rx.recv().await {
         match cmd {
             BackendCommand::GetSmsCode { phone, reply } => {
                 respond(reply, core.get_sms_code(phone).await)
             }
-            BackendCommand::Login { code, reply } => respond(reply, core.login(code).await),
-            BackendCommand::LoginState { reply } => respond(reply, core.login_state().await),
-            BackendCommand::GetMyUid { reply } => respond(reply, core.get_my_uid()),
+            BackendCommand::Login { code, reply } => {
+                wait_session_ready(&mut session_ready).await;
+                respond(reply, core.login(code).await)
+            }
+            BackendCommand::LoginState { reply } => {
+                wait_session_ready(&mut session_ready).await;
+                respond(reply, core.login_state().await)
+            }
+            BackendCommand::GetMyUid { reply } => {
+                wait_session_ready(&mut session_ready).await;
+                respond(reply, core.get_my_uid())
+            }
             BackendCommand::GetUsernameById { uid, reply } => {
                 respond(reply, core.get_username_by_id(uid).await)
             }
@@ -412,6 +429,22 @@ fn from_sync(e: impl std::fmt::Display) -> weiback::error::Error {
     weiback::error::Error::InconsistentTask(e.to_string())
 }
 
+/// 等待会话恢复完成。`borrow_and_update + changed` 是标准无竞态写法：
+/// 先标记已见版本再等新版本，中间完成的 `send` 不会漏收；
+/// 发送端已销毁也直接放行（按当前状态查询）。
+async fn wait_session_ready(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    tracing::debug!("session-gated command waiting for restore...");
+    while !*rx.borrow_and_update() {
+        if rx.changed().await.is_err() {
+            break;
+        }
+    }
+    tracing::debug!("session restore settled, proceeding");
+}
+
 /// 初始化产物：客户端（已 `set_global`）+ 状态 + 事件接收端（交 `spawn_event_pump`）。
 pub struct BackendInit {
     pub client: BackendClient,
@@ -423,6 +456,7 @@ pub struct BackendInit {
 pub fn init_backend(cx: &mut App) -> BackendInit {
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<BackendEvent>();
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BackendCommand>();
+    let (restore_tx, session_rx) = watch::channel(false);
     let bridge = GpuiBridge { tx: event_tx };
 
     if let Err(e) = config::init() {
@@ -466,13 +500,16 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
         };
     }
 
-    handle.spawn(actor_loop(core.clone(), cmd_rx));
+    handle.spawn(actor_loop(core.clone(), cmd_rx, session_rx));
 
     // 静默恢复会话登录（对标 Tauri `spawn(core.login_with_session())`）。
+    // 无论成功失败都要标记恢复完成，解除门控；失败仅记日志，
+    // 后续 login_state 按无会话处理。
     handle.spawn(async move {
         if let Err(e) = core.login_with_session().await {
             warn!("login_with_session failed: {e}");
         }
+        let _ = restore_tx.send(true);
     });
 
     let status = BackendStatus::Running { warning: None };
