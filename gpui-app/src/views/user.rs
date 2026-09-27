@@ -107,11 +107,7 @@ impl UserView {
     }
 
     /// 读 OTP → 登录 → 切到已登录态。闭包里只调它。
-    fn submit_login(
-        &mut self,
-        window_handle: gpui_kit::AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    fn submit_login(&mut self, window_handle: gpui_kit::AnyWindowHandle, cx: &mut Context<Self>) {
         let code = self.code_input.read(cx).value().to_string();
         if code.chars().count() != 6 {
             return;
@@ -229,9 +225,7 @@ impl UserView {
                         })
                         .disabled(busy)
                         .on_click(move |_, window, cx: &mut App| {
-                            view.update(cx, |v, cx| {
-                                v.request_sms_code(window_handle, window, cx)
-                            });
+                            view.update(cx, |v, cx| v.request_sms_code(window_handle, window, cx));
                         }),
                 ),
             )
