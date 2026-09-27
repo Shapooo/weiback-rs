@@ -272,10 +272,42 @@ fn loading_skeleton() -> AnyElement {
         .into_any_element()
 }
 
-impl Render for ExplorerView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity();
+impl ExplorerView {
+    /// 查询按钮 / 分页共用：解析筛选 → 执行查询，失败上屏。闭包里只调它。
+    fn run_query(
+        view: &Entity<Self>,
+        page: u32,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        match view.read(cx).collect_filters(cx) {
+            Ok(filters) => execute_query(view.clone(), filters, page, window_handle, cx),
+            Err(msg) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "查询失败", &msg);
+                });
+            }
+        }
+    }
 
+    /// 清空筛选复位（含日期与页码）。闭包里只调它。
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selector.update(cx, |s, cx| s.clear(window, cx));
+        self.search_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.date_range
+            .update(cx, |s, cx| s.set_date(Date::Range(None, None), window, cx));
+        self.fav_only = false;
+        self.reverse_result = false;
+        self.cards.clear();
+        self.total_items = 0;
+        self.page = 1;
+        self.queried = false;
+        cx.notify();
+    }
+
+    /// 筛选行：用户 + 关键词 + 日期（宽屏两列、窄屏单列）。
+    fn render_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let user_field = UserSelector::render_input(&self.selector, cx);
         let user_cell = v_flex()
             .gap_1()
@@ -290,7 +322,7 @@ impl Render for ExplorerView {
         );
         let range_field = DatePicker::new(&self.date_range).placeholder("选择日期范围");
 
-        let filter_grid = if is_wide(window) {
+        if is_wide(window) {
             v_flex()
                 .gap_3()
                 .child(
@@ -308,143 +340,118 @@ impl Render for ExplorerView {
                 .child(search_field)
                 .child(range_field)
                 .into_any_element()
-        };
+        }
+    }
 
+    /// 查询开关 + 查询/清空按钮 + 批量操作（后者暂为 stub）。
+    fn render_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
         let fav_view = view.clone();
         let rev_view = view.clone();
         let query_view = view.clone();
         let query_window = window.window_handle();
+        let clear_view = view.clone();
         let busy = self.busy;
-        let mut col = v_flex().gap_4().h_full().child(
-            GroupBox::new().title("查询与批量处理").child(
-                v_flex()
-                    .gap_3()
-                    .child(filter_grid)
+        v_flex()
+            .gap_3()
+            .child(
+                h_flex()
+                    .gap_4()
                     .child(
-                        h_flex()
-                            .gap_4()
-                            .child(
-                                Checkbox::new("fav-only")
-                                    .label("仅看收藏")
-                                    .checked(self.fav_only)
-                                    .on_click(move |checked, _, cx| {
-                                        cx.update_entity(&fav_view, |this, cx| {
-                                            this.fav_only = *checked;
-                                            cx.notify();
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Checkbox::new("reverse")
-                                    .label("结果逆序")
-                                    .checked(self.reverse_result)
-                                    .on_click(move |checked, _, cx| {
-                                        cx.update_entity(&rev_view, |this, cx| {
-                                            this.reverse_result = *checked;
-                                            cx.notify();
-                                        });
-                                    }),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("query-posts")
-                                    .primary()
-                                    .label(if busy { "查询中…" } else { "查询" })
-                                    .disabled(busy)
-                                    .on_click(move |_, _, cx: &mut App| {
-                                        // 沿用当前页码，不强制回第 1 页。
-                                        let page = query_view.read(cx).page;
-                                        match query_view.read(cx).collect_filters(cx) {
-                                            Ok(filters) => execute_query(
-                                                query_view.clone(),
-                                                filters,
-                                                page,
-                                                query_window,
-                                                cx,
-                                            ),
-                                            Err(msg) => {
-                                                let _ = query_window.update(cx, |_, window, cx| {
-                                                    notify_error(window, cx, "查询失败", &msg);
-                                                });
-                                            }
-                                        }
-                                    }),
-                            )
-                            .child({
-                                let v = view.clone();
-                                Button::new("clear-filters")
-                                    .ghost()
-                                    .label("清空筛选")
-                                    .on_click(move |_, window, cx: &mut App| {
-                                        v.update(cx, |v, cx| {
-                                            v.selector.update(cx, |s, cx| s.clear(window, cx));
-                                            v.search_input
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
-                                            v.date_range.update(cx, |s, cx| {
-                                                s.set_date(Date::Range(None, None), window, cx)
-                                            });
-                                            v.fav_only = false;
-                                            v.reverse_result = false;
-                                            v.cards.clear();
-                                            v.total_items = 0;
-                                            v.page = 1;
-                                            v.queried = false;
-                                            cx.notify();
-                                        });
-                                    })
+                        Checkbox::new("fav-only")
+                            .label("仅看收藏")
+                            .checked(self.fav_only)
+                            .on_click(move |checked, _, cx| {
+                                cx.update_entity(&fav_view, |this, cx| {
+                                    this.fav_only = *checked;
+                                    cx.notify();
+                                });
                             }),
                     )
-                    .child(div().child("对筛选结果进行操作"))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(Button::new("export-posts").label("导出为 HTML").on_click(
-                                |_, _, _| {
-                                    println!("[stub] export_posts()");
-                                },
-                            ))
-                            .child(
-                                Button::new("rebackup-posts")
-                                    .label("重新备份筛选结果")
-                                    .on_click(|_, _, _| {
-                                        println!("[stub] rebackup_posts()");
-                                    }),
-                            )
-                            .child(
-                                Button::new("rebackup-missing")
-                                    .label("重新备份缺失图片")
-                                    .on_click(|_, _, _| {
-                                        println!("[stub] rebackup_missing_images()");
-                                    }),
-                            ),
+                        Checkbox::new("reverse")
+                            .label("结果逆序")
+                            .checked(self.reverse_result)
+                            .on_click(move |checked, _, cx| {
+                                cx.update_entity(&rev_view, |this, cx| {
+                                    this.reverse_result = *checked;
+                                    cx.notify();
+                                });
+                            }),
                     ),
-            ),
-        );
-        // 结果区：加载中为骨架屏；出结果后是计数行 + 可滚动宫格 + 常显状态/分页行。
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("query-posts")
+                            .primary()
+                            .label(if busy { "查询中…" } else { "查询" })
+                            .disabled(busy)
+                            .on_click(move |_, _, cx: &mut App| {
+                                // 沿用当前页码，不强制回第 1 页。
+                                let page = query_view.read(cx).page;
+                                Self::run_query(&query_view, page, query_window, cx);
+                            }),
+                    )
+                    .child(
+                        Button::new("clear-filters")
+                            .ghost()
+                            .label("清空筛选")
+                            .on_click(move |_, window, cx: &mut App| {
+                                clear_view.update(cx, |v, cx| v.clear_filters(window, cx));
+                            }),
+                    ),
+            )
+            .child(div().child("对筛选结果进行操作"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        Button::new("export-posts")
+                            .label("导出为 HTML")
+                            .on_click(|_, _, _| {
+                                println!("[stub] export_posts()");
+                            }),
+                    )
+                    .child(
+                        Button::new("rebackup-posts")
+                            .label("重新备份筛选结果")
+                            .on_click(|_, _, _| {
+                                println!("[stub] rebackup_posts()");
+                            }),
+                    )
+                    .child(
+                        Button::new("rebackup-missing")
+                            .label("重新备份缺失图片")
+                            .on_click(|_, _, _| {
+                                println!("[stub] rebackup_missing_images()");
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 结果区：未查询为骨架屏，否则计数行 + 瀑布流宫格。
+    fn render_results(&self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
         if !self.queried {
-            col = col.child(
-                v_flex()
-                    .gap_3()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .id("explorer-post-loading")
-                    .child(loading_skeleton())
-                    .child(loading_skeleton())
-                    .child(loading_skeleton()),
-            );
-            return col.into_any_element();
+            return v_flex()
+                .gap_3()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .id("explorer-post-loading")
+                .child(loading_skeleton())
+                .child(loading_skeleton())
+                .child(loading_skeleton())
+                .into_any_element();
         }
         let header = if self.total_items == 0 {
             "没有找到符合条件的帖子".to_string()
         } else {
             format!("共 {} 条", self.total_items)
         };
-        col = col.child(div().text_sm().child(header));
         let mut grid = h_flex().gap_3().items_start().w_full().flex_1().min_h_0();
         // 瀑布流：轮询分列，各列独立堆叠，行间不对齐。
         let n = column_count(window, self.cards.len());
@@ -459,44 +466,58 @@ impl Render for ExplorerView {
             }
             grid = grid.child(column);
         }
-        col = col.child(grid.overflow_y_scrollbar().id("explorer-post-columns"));
+        v_flex()
+            .gap_3()
+            .flex_1()
+            .min_h_0()
+            .child(div().text_sm().child(header))
+            .child(grid.overflow_y_scrollbar().id("explorer-post-columns"))
+            .into_any_element()
+    }
+
+    /// 底部状态行 + 分页条（仅出结果后展示）。
+    fn render_status_row(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let page_view = view.clone();
+        let page_window = window.window_handle();
         let status = format!(
             "第 {} 页 / 共 {} 页",
             self.page.min(self.total_pages()),
             self.total_pages()
         );
-        let page_view = view.clone();
-        let page_window = window.window_handle();
         let current = self.page.min(self.total_pages()) as usize;
         let total = self.total_pages() as usize;
-        col = col.child(
-            h_flex()
-                .gap_3()
-                .items_center()
-                .justify_between()
-                .child(div().text_sm().child(status))
-                .child(
-                    Pagination::new("explorer-pagination")
-                        .current_page(current)
-                        .total_pages(total)
-                        .on_click(move |page, _, cx: &mut App| {
-                            match page_view.read(cx).collect_filters(cx) {
-                                Ok(filters) => execute_query(
-                                    page_view.clone(),
-                                    filters,
-                                    *page as u32,
-                                    page_window,
-                                    cx,
-                                ),
-                                Err(msg) => {
-                                    let _ = page_window.update(cx, |_, window, cx| {
-                                        notify_error(window, cx, "查询失败", &msg);
-                                    });
-                                }
-                            }
-                        }),
-                ),
+        h_flex()
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .child(div().text_sm().child(status))
+            .child(
+                Pagination::new("explorer-pagination")
+                    .current_page(current)
+                    .total_pages(total)
+                    .on_click(move |page, _, cx: &mut App| {
+                        Self::run_query(&page_view, *page as u32, page_window, cx);
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for ExplorerView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = v_flex().gap_4().h_full().child(
+            GroupBox::new().title("查询与批量处理").child(
+                v_flex()
+                    .gap_3()
+                    .child(self.render_filter_bar(window, cx))
+                    .child(self.render_controls(window, cx)),
+            ),
         );
+        col = col.child(self.render_results(window, cx));
+        if self.queried {
+            col = col.child(self.render_status_row(window, cx));
+        }
         col.into_any_element()
     }
 }
