@@ -18,6 +18,7 @@ use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOpt
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
 
 /// 备份类型下拉（顺序与 Tauri 版一致）。

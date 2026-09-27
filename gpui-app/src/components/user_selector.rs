@@ -21,6 +21,7 @@ use gpui_kit::{AppContext as _, *};
 use weiback::models::User;
 
 use crate::backend::BackendClient;
+use crate::components::ui::{busy_label, hint_line};
 
 /// 联想防抖间隔（对标 Tauri 版 300ms）。
 const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -194,24 +195,19 @@ impl UserSelector {
 
     /// 提示行（无提示时为空块，方便调用方无条件 child）。
     pub fn render_hint(&self, cx: &App) -> AnyElement {
-        let text = if self.loading {
-            "搜索中…".to_string()
-        } else if let Some(user) = &self.selected {
-            format!("已选择：{} ({})", user.screen_name, user.id)
+        if self.loading {
+            return hint_line("搜索中…");
+        }
+        if let Some(user) = &self.selected {
+            return hint_line(format!("已选择：{} ({})", user.screen_name, user.id));
+        }
+        let t = self.input.read(cx).value().trim().to_string();
+        if t.is_empty() || !self.candidates.is_empty() {
+            hint_line("")
+        } else if t.parse::<i64>().is_ok() {
+            hint_line(format!("将按 UID {t} 查询"))
         } else {
-            let t = self.input.read(cx).value().trim().to_string();
-            if t.is_empty() || !self.candidates.is_empty() {
-                String::new()
-            } else if t.parse::<i64>().is_ok() {
-                format!("将按 UID {t} 查询")
-            } else {
-                "未找到匹配用户".to_string()
-            }
-        };
-        if text.is_empty() {
-            div().into_any_element()
-        } else {
-            div().text_sm().child(text).into_any_element()
+            hint_line("未找到匹配用户")
         }
     }
 }
