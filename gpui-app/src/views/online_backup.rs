@@ -104,7 +104,11 @@ impl OnlineBackupView {
 }
 
 /// 联想：返回（提示行，解析出的 uid）。空输入返回空提示 + `None`（调用方回退登录用户）。
-async fn lookup_hint(client: &BackendClient, mode_idx: usize, text: &str) -> (String, Option<i64>) {
+pub(crate) async fn lookup_hint(
+    client: &BackendClient,
+    mode_idx: usize,
+    text: &str,
+) -> (String, Option<i64>) {
     if text.is_empty() {
         return (String::new(), None);
     }

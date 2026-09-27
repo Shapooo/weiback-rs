@@ -5,6 +5,8 @@ mod views;
 
 use gpui_kit::AppContext;
 use gpui_kit::component::Root;
+use gpui_kit::component::scroll::ScrollbarMode;
+use gpui_kit::component::theme::Theme;
 use gpui_kit_assets::AllAssets;
 
 fn main() {
@@ -20,6 +22,8 @@ fn main() {
     app.run(move |cx| {
         // 必须在任何 gpui-component 功能之前调用。
         gpui_kit::init(cx);
+        // 滚动条常显（默认只在滚动时淡入淡出）。
+        Theme::set_scrollbar_mode(ScrollbarMode::Scrolling, cx);
 
         // 后端 Actor 初始化：失败只记状态，UI 仍可打开（各视图调用时再上屏错误）。
         let mut init = backend::init_backend(cx);
