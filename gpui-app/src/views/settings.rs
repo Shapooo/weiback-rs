@@ -13,13 +13,14 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use weiback::config::Config;
 use weiback::models::PictureDefinition;
 
-use super::common::{cycle_select, is_wide};
+use super::common::is_wide;
 use crate::app::QUALITIES;
 use crate::backend::{BackendClient, notify_error, notify_success};
 
@@ -48,6 +49,7 @@ pub struct SettingsView {
     adv_pic_path: Entity<InputState>,
     adv_video_path: Entity<InputState>,
     adv_dev_path: Entity<InputState>,
+    quality_select: Entity<SelectState<Vec<&'static str>>>,
     quality_idx: usize,
     dark_mode: bool,
     download_pics: bool,
@@ -56,6 +58,7 @@ pub struct SettingsView {
     snapshot: Option<Config>,
     load_error: Option<String>,
     saving: bool,
+    _subs: Vec<Subscription>,
 }
 
 impl SettingsView {
@@ -73,6 +76,14 @@ impl SettingsView {
             adv_pic_path: text(window, cx, "图片保存路径"),
             adv_video_path: text(window, cx, "视频保存路径"),
             adv_dev_path: text(window, cx, "开发者模式输出路径"),
+            quality_select: cx.new(|cx| {
+                SelectState::new(
+                    QUALITIES.to_vec(),
+                    Some(IndexPath::default().row(0)),
+                    window,
+                    cx,
+                )
+            }),
             quality_idx: 0,
             dark_mode: false,
             download_pics: true,
@@ -80,7 +91,25 @@ impl SettingsView {
             snapshot: None,
             load_error: None,
             saving: false,
+            _subs: Vec::new(),
         };
+        let mut this = this;
+        this._subs.push(cx.subscribe_in(
+            &this.quality_select,
+            window,
+            |this: &mut Self,
+             _: &Entity<SelectState<Vec<&'static str>>>,
+             event: &SelectEvent<Vec<&'static str>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(idx) = QUALITIES.iter().position(|s| s == value)
+                {
+                    this.quality_idx = idx;
+                    cx.notify();
+                }
+            },
+        ));
         spawn_load(cx.weak_entity(), window.window_handle(), cx);
         this
     }
@@ -106,11 +135,15 @@ impl SettingsView {
             })
     }
 
-    /// 将快照写入表单（含各输入框）。
+    /// 将快照写入表单（含各输入框与清晰度下拉）。
     fn apply_config(&mut self, cfg: Config, window: &mut Window, cx: &mut Context<Self>) {
         self.download_pics = cfg.download_pictures;
         self.static_html = cfg.static_html;
         self.quality_idx = quality_to_idx(cfg.picture_definition);
+        let quality_idx = self.quality_idx;
+        cx.update_entity(&self.quality_select.clone(), |s, cx| {
+            s.set_selected_index(Some(IndexPath::default().row(quality_idx)), window, cx)
+        });
         let mut set = |input: &Entity<InputState>, value: String| {
             cx.update_entity(input, |s, cx| s.set_value(value, window, cx));
         };
@@ -314,17 +347,7 @@ impl Render for SettingsView {
                 .into_any_element()
         };
 
-        let quality = cycle_select(
-            "pic-quality",
-            &QUALITIES,
-            self.quality_idx,
-            cx,
-            |this: &mut Self, cx| {
-                this.quality_idx = (this.quality_idx + 1) % QUALITIES.len();
-                println!("[stub] picture quality -> {}", QUALITIES[this.quality_idx]);
-                cx.notify();
-            },
-        );
+        let quality = Select::new(&self.quality_select).w_full();
 
         let numbers = if is_wide(window) {
             h_flex()
@@ -338,9 +361,9 @@ impl Render for SettingsView {
                 )
                 .into_any_element()
         } else {
-            // 窄屏分支需要第二个 picker 实例：quality 只能被 child() 消费一次。
             v_flex()
                 .gap_3()
+                .child(Select::new(&self.quality_select).w_full())
                 .child(Input::new(&self.per_html_input))
                 .into_any_element()
         };
