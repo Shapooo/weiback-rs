@@ -7,7 +7,7 @@
 
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::{AppContext as _, *};
+use gpui_kit::*;
 use tracing::debug;
 use weiback::core::Task;
 use weiback::core::task_manager::TaskStatus;

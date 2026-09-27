@@ -1,11 +1,12 @@
 //! 帖子卡片 MVP：`PostInfo` -> 纯展示卡片。
 //!
 //! 覆盖：头像（异步加载，失败回退用户名首字母）、用户名、时间 + id、
-//! 纯文本正文、转发框、缩略图行（异步加载 + LIVE/播放角标 + `+N`）。
+//! 富文本正文（链接/@/话题/表情行内图，见 `rich_text`）、转发框、
+//! 缩略图行（异步加载 + LIVE/播放角标 + `+N`）。
 //!
-//! 未做（后续步骤）：富文本（链接/@/话题/emoji 内联图）、操作按钮
-//! （重备份/原文/删除）、全文预览、大图、转发原图。
+//! 未做（后续步骤）：操作按钮（重备份/原文/删除）、全文预览、大图、转发原图。
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -17,6 +18,7 @@ use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{AttachedImage, PostInfo};
 
 use crate::backend::BackendClient;
+use crate::components::rich_text::{self, EMOJI_PX};
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
 /// 列数公式见 explorer 的 `column_count`，与这里的 MIN/GAP 配对。
@@ -126,6 +128,17 @@ impl AsyncImage {
                 .into_any_element(),
         }
     }
+
+    /// 行内表情：成图则按行内尺寸渲染，否则回退原文（对标 Tauri `Emoji`）。
+    pub(crate) fn render_emoji(&self, fallback: &str, size_px: f32) -> AnyElement {
+        match &self.state {
+            ImageLoad::Loaded(image) => img(ImageSource::Image(image.clone()))
+                .w(px(size_px))
+                .h(px(size_px))
+                .into_any_element(),
+            _ => div().child(fallback.to_string()).into_any_element(),
+        }
+    }
 }
 
 fn gray() -> Hsla {
@@ -142,11 +155,13 @@ fn short_time(post: &weiback::models::Post) -> String {
         .collect()
 }
 
-/// 一张帖子卡片（展示态 Entity，图片为子 Entity）。
+/// 一张帖子卡片（展示态 Entity，图片与表情为子 Entity）。
 pub struct PostCardView {
     info: PostInfo,
     avatar: Entity<AsyncImage>,
     images: Vec<(AttachedImage, Entity<AsyncImage>)>,
+    /// 表情 `image_id → Entity`（`emoji_map` 去重后建，渲染时查）。
+    emojis: HashMap<String, Entity<AsyncImage>>,
     max_images: usize,
 }
 
@@ -167,10 +182,21 @@ impl PostCardView {
                 (image.clone(), entity)
             })
             .collect();
+        let mut emoji_ids: Vec<&String> = info.emoji_map.values().collect();
+        emoji_ids.sort();
+        emoji_ids.dedup();
+        let emojis = emoji_ids
+            .into_iter()
+            .map(|id| {
+                let entity = cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, cx));
+                (id.clone(), entity)
+            })
+            .collect();
         Self {
             info,
             avatar,
             images,
+            emojis,
             max_images,
         }
     }
@@ -254,30 +280,38 @@ impl PostCardView {
 
 impl Render for PostCardView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut card = GroupBox::new()
-            .outline()
-            .w_full()
-            .min_w(px(CARD_MIN_WIDTH_PX))
-            .max_w(px(CARD_MAX_WIDTH_PX))
-            .child(
-                v_flex().gap_2().child(self.render_header(cx)).child(
-                    div()
-                        .text_sm()
-                        .line_clamp(3)
-                        .child(self.info.post.text.clone()),
-                ),
-            );
+        let mut card =
+            GroupBox::new()
+                .outline()
+                .w_full()
+                .min_w(px(CARD_MIN_WIDTH_PX))
+                .max_w(px(CARD_MAX_WIDTH_PX))
+                .child(v_flex().gap_2().child(self.render_header(cx)).child(
+                    div().text_sm().child(rich_text::render_preview(
+                        &self.info.post.text,
+                        &self.info.emoji_map,
+                        self.info.post.url_struct.as_ref(),
+                        &self.info.inline_map,
+                        &self.emojis,
+                        cx,
+                    )),
+                ));
         if let Some(retweeted) = &self.info.post.retweeted_status {
             let name = retweeted
                 .user
                 .as_ref()
                 .map(|u| u.screen_name.clone())
                 .unwrap_or_else(|| "未知用户".to_string());
-            card = card.child(
-                GroupBox::new()
-                    .title(format!("@{name}"))
-                    .child(div().text_sm().child(retweeted.text.clone())),
-            );
+            card = card.child(GroupBox::new().title(format!("@{name}")).child(
+                div().text_sm().child(rich_text::render_preview(
+                    &retweeted.text,
+                    &self.info.emoji_map,
+                    retweeted.url_struct.as_ref(),
+                    &self.info.inline_map,
+                    &self.emojis,
+                    cx,
+                )),
+            ));
         }
         if !self.images.is_empty() {
             card = card.child(self.render_thumbnails(cx));

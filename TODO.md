@@ -72,10 +72,11 @@
 除富文本外基本追平 Tauri。（已完成：`075ef57`，目录选择改用 GPUI 原生
 对话框，未引入 `rfd` 依赖。）
 
-### 阶段 3：内容浏览深度（约 2～3 天，按序）
+### 阶段 3：内容浏览深度（进行中）
 
-- [ ] 富文本正文：URL / @ / 话题链接化，`[表情]` → 表情图片（对标
-  `PostDisplay.tsx processText` + `Emoji.tsx`；最大的一块）
+- [x] 富文本正文（`components/rich_text.rs`：分词正则复用 `weiback::utils`
+  原文；链接/@/话题主题色 + `open_url`；表情行内图，失败回退原文；
+  预览按段截断 200 字替代 `line_clamp`）
 - [ ] 单卡操作：重备份 / 原文外链（`open` crate）/ 删除（浅层/深层确认对标
   `PostDisplay` dialog）
 - [ ] 全文预览弹窗（对标 `PostPreviewModal.tsx`）
