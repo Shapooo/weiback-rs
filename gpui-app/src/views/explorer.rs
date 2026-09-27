@@ -24,10 +24,10 @@ use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::common::is_wide;
-use super::online_backup::lookup_hint;
-use crate::app::{SEARCH_MODES, USER_MODES};
+use crate::app::SEARCH_MODES;
 use crate::backend::{BackendClient, notify_error};
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
+use crate::components::user_selector::{UserSelector, lookup_hint};
 
 /// 与 Tauri 版一致：12 条/页，卡片内最多 3 张缩略图。
 const POSTS_PER_PAGE: u32 = 12;
@@ -47,11 +47,9 @@ fn column_count(window: &Window, card_count: usize) -> usize {
 }
 
 pub struct ExplorerView {
-    user_input: Entity<InputState>,
+    selector: Entity<UserSelector>,
     search_input: Entity<InputState>,
-    user_mode_select: Entity<SelectState<Vec<&'static str>>>,
     search_mode_select: Entity<SelectState<Vec<&'static str>>>,
-    user_mode_idx: usize,
     search_mode_idx: usize,
     date_range: Entity<DatePickerState>,
     fav_only: bool,
@@ -66,14 +64,6 @@ pub struct ExplorerView {
 
 impl ExplorerView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let user_mode_select = cx.new(|cx| {
-            SelectState::new(
-                USER_MODES.to_vec(),
-                Some(IndexPath::default().row(0)),
-                window,
-                cx,
-            )
-        });
         let search_mode_select = cx.new(|cx| {
             SelectState::new(
                 SEARCH_MODES.to_vec(),
@@ -83,11 +73,9 @@ impl ExplorerView {
             )
         });
         let mut this = Self {
-            user_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入用户名搜索…")),
+            selector: cx.new(|cx| UserSelector::new(window, cx)),
             search_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文关键词…")),
-            user_mode_select: user_mode_select.clone(),
             search_mode_select: search_mode_select.clone(),
-            user_mode_idx: 0,
             search_mode_idx: 0,
             date_range: cx.new(|cx| DatePickerState::range(window, cx)),
             fav_only: false,
@@ -99,22 +87,6 @@ impl ExplorerView {
             busy: false,
             _subs: Vec::new(),
         };
-        this._subs.push(cx.subscribe_in(
-            &this.user_mode_select,
-            window,
-            |this: &mut Self,
-             _: &Entity<SelectState<Vec<&'static str>>>,
-             event: &SelectEvent<Vec<&'static str>>,
-             _,
-             cx| {
-                if let SelectEvent::Confirm(Some(value)) = event
-                    && let Some(idx) = USER_MODES.iter().position(|s| s == value)
-                {
-                    this.user_mode_idx = idx;
-                    cx.notify();
-                }
-            },
-        ));
         this._subs.push(cx.subscribe_in(
             &this.search_mode_select,
             window,
@@ -146,7 +118,10 @@ impl ExplorerView {
 
     /// 从表单组装筛选（用户解析是异步的，在查询延续里做）。
     fn collect_filters(&self, cx: &App) -> CollectedFilters {
-        let user_text = self.user_input.read(cx).value().trim().to_string();
+        let (user_text, user_mode_idx) = {
+            let s = self.selector.read(cx);
+            (s.input_text(cx), s.mode_idx())
+        };
         let search_text = self.search_input.read(cx).value().trim().to_string();
         let search_term = if search_text.is_empty() {
             None
@@ -172,7 +147,7 @@ impl ExplorerView {
         };
         CollectedFilters {
             user_text,
-            user_mode_idx: self.user_mode_idx,
+            user_mode_idx,
             search_term,
             start_date,
             end_date,
@@ -332,11 +307,7 @@ impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
 
-        let user_field = Input::new(&self.user_input).pl_0().prefix(
-            div()
-                .w(px(90.))
-                .child(Select::new(&self.user_mode_select).pr_0().appearance(false)),
-        );
+        let user_field = self.selector.read(cx).render_input();
         let search_field = Input::new(&self.search_input).pl_0().prefix(
             div().w(px(90.)).child(
                 Select::new(&self.search_mode_select)
@@ -430,8 +401,7 @@ impl Render for ExplorerView {
                                     .label("清空筛选")
                                     .on_click(move |_, window, cx: &mut App| {
                                         v.update(cx, |v, cx| {
-                                            v.user_input
-                                                .update(cx, |s, cx| s.set_value("", window, cx));
+                                            v.selector.update(cx, |s, cx| s.clear(window, cx));
                                             v.search_input
                                                 .update(cx, |s, cx| s.set_value("", window, cx));
                                             v.date_range.update(cx, |s, cx| {

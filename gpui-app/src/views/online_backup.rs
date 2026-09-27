@@ -7,20 +7,19 @@
 //! 未接入（后续）：用户名下拉候选框（需 ComboBox）、全局任务运行时禁用按钮
 //! （目前靠后端单任务互斥报错 + 本地 busy 禁用）、回车提交。
 
-use std::time::Duration;
-
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::*;
 use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOptions};
 
 use super::common::is_wide;
-use crate::app::{BACKUP_TYPES, USER_MODES};
+use crate::app::BACKUP_TYPES;
 use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::components::user_selector::{UserSelector, lookup_hint};
 
 /// `BACKUP_TYPES` 下标 <-> `BackupType` 映射（顺序与 Tauri 版一致）。
 const BACKUP_TYPE_VALS: [BackupType; 5] = [
@@ -31,21 +30,12 @@ const BACKUP_TYPE_VALS: [BackupType; 5] = [
     BackupType::Article,
 ];
 
-/// 联想防抖间隔（Tauri 版 500ms）。
-const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(500);
-
 pub struct OnlineBackupView {
-    uid_input: Entity<InputState>,
+    selector: Entity<UserSelector>,
     user_pages_input: Entity<InputState>,
     fav_pages_input: Entity<InputState>,
-    user_mode_select: Entity<SelectState<Vec<&'static str>>>,
     backup_type_select: Entity<SelectState<Vec<&'static str>>>,
-    user_mode_idx: usize,
     backup_type_idx: usize,
-    /// 输入区下方提示行（用户名 / UID / 匹配状态）。
-    hint: String,
-    /// 最近一次联想确认的 uid（仅 Florence 提示用，提交时会重新解析）。
-    lookup_seq: u64,
     busy_user: bool,
     busy_fav: bool,
     busy_unfav: bool,
@@ -54,15 +44,6 @@ pub struct OnlineBackupView {
 
 impl OnlineBackupView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let uid_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入用户名搜索…"));
-        let user_mode_select = cx.new(|cx| {
-            SelectState::new(
-                USER_MODES.to_vec(),
-                Some(IndexPath::default().row(0)),
-                window,
-                cx,
-            )
-        });
         let backup_type_select = cx.new(|cx| {
             SelectState::new(
                 BACKUP_TYPES.to_vec(),
@@ -72,50 +53,19 @@ impl OnlineBackupView {
             )
         });
         let this = Self {
-            uid_input: uid_input.clone(),
+            selector: cx.new(|cx| UserSelector::new(window, cx)),
             user_pages_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("备份页数，默认 1")),
             fav_pages_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("备份页数，默认 1")),
-            user_mode_select: user_mode_select.clone(),
             backup_type_select: backup_type_select.clone(),
-            user_mode_idx: 0,
             backup_type_idx: 0,
-            hint: String::new(),
-            lookup_seq: 0,
             busy_user: false,
             busy_fav: false,
             busy_unfav: false,
             _subs: Vec::new(),
         };
-        let sub = cx.subscribe(
-            &uid_input,
-            |this: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
-                if matches!(event, InputEvent::Change) {
-                    this.on_user_input_changed(cx);
-                }
-            },
-        );
         let mut this = this;
-        this._subs.push(sub);
-        this._subs.push(cx.subscribe_in(
-            &this.user_mode_select,
-            window,
-            |this: &mut Self,
-             _: &Entity<SelectState<Vec<&'static str>>>,
-             event: &SelectEvent<Vec<&'static str>>,
-             _,
-             cx| {
-                if let SelectEvent::Confirm(Some(value)) = event
-                    && let Some(idx) = USER_MODES.iter().position(|s| s == value)
-                {
-                    this.user_mode_idx = idx;
-                    this.hint.clear();
-                    this.lookup_seq += 1;
-                    cx.notify();
-                }
-            },
-        ));
         this._subs.push(cx.subscribe_in(
             &this.backup_type_select,
             window,
@@ -133,63 +83,6 @@ impl OnlineBackupView {
             },
         ));
         this
-    }
-
-    /// 输入变化：防抖后做一次联想，只更新提示行；提交时会重新解析。
-    fn on_user_input_changed(&mut self, cx: &mut Context<Self>) {
-        self.lookup_seq += 1;
-        let seq = self.lookup_seq;
-        let view = cx.entity();
-        let input = self.uid_input.clone();
-        let mode_idx = self.user_mode_idx;
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(LOOKUP_DEBOUNCE).await;
-            let text: String = cx.update(|cx| input.read(cx).value().trim().to_string());
-            let (hint, _) = lookup_hint(&client, mode_idx, &text).await;
-            view.update(cx, |v, cx| {
-                if v.lookup_seq == seq {
-                    v.hint = hint;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-}
-
-/// 联想：返回（提示行，解析出的 uid）。空输入返回空提示 + `None`（调用方回退登录用户）。
-pub(crate) async fn lookup_hint(
-    client: &BackendClient,
-    mode_idx: usize,
-    text: &str,
-) -> (String, Option<i64>) {
-    if text.is_empty() {
-        return (String::new(), None);
-    }
-    if mode_idx == 1 {
-        // UID 模式。
-        match text.parse::<i64>() {
-            Ok(uid) => match client.get_username_by_id(uid).await {
-                Ok(Some(name)) => (format!("用户名：{name}"), Some(uid)),
-                Ok(None) => (String::new(), Some(uid)),
-                Err(_) => (String::new(), Some(uid)),
-            },
-            Err(_) => ("UID 格式错误".to_string(), None),
-        }
-    } else {
-        // 用户名模式：前缀搜索。
-        match client.search_users(text.to_string()).await {
-            Ok(users) => match users.as_slice() {
-                [] => ("未找到匹配用户".to_string(), None),
-                [u] => (format!("UID：{}", u.id), Some(u.id)),
-                many => (
-                    format!("找到 {} 个匹配，请继续输入或改用 UID", many.len()),
-                    None,
-                ),
-            },
-            Err(_) => (String::new(), None),
-        }
     }
 }
 
@@ -213,18 +106,8 @@ impl Render for OnlineBackupView {
         let user_card = GroupBox::new().outline().title("用户备份").child(
             v_flex()
                 .gap_3()
-                .child(
-                    Input::new(&self.uid_input).pl_0().prefix(
-                        div().w(px(90.)).child(
-                            Select::new(&self.user_mode_select).pr_0().appearance(false),
-                        ),
-                    ),
-                )
-                .child(if self.hint.is_empty() {
-                    div().into_any_element()
-                } else {
-                    div().text_sm().child(self.hint.clone()).into_any_element()
-                })
+                .child(self.selector.read(cx).render_input())
+                .child(self.selector.read(cx).render_hint())
                 .child(Select::new(&self.backup_type_select).w_full())
                 .child(Input::new(&self.user_pages_input))
                 .child({
@@ -236,8 +119,11 @@ impl Render for OnlineBackupView {
                         .label(if self.busy_user { "任务进行中…" } else { "开始备份" })
                         .disabled(self.busy_user)
                         .on_click(move |_, _, cx: &mut App| {
-                            let text = v.read(cx).uid_input.read(cx).value().trim().to_string();
-                            let mode_idx = v.read(cx).user_mode_idx;
+                            let selector = v.read(cx).selector.clone();
+                            let (mode_idx, text) = {
+                                let s = selector.read(cx);
+                                (s.mode_idx(), s.input_text(cx))
+                            };
                             let backup_type = BACKUP_TYPE_VALS[v.read(cx).backup_type_idx];
                             let num_pages = match parse_pages(&v.read(cx).user_pages_input, cx) {
                                 Ok(n) => n,
