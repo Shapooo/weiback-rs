@@ -137,6 +137,21 @@ impl SettingsView {
             })
     }
 
+    fn flip_dark_mode(this: &mut Self) -> bool {
+        this.dark_mode = !this.dark_mode;
+        this.dark_mode
+    }
+
+    fn flip_download_pics(this: &mut Self) -> bool {
+        this.download_pics = !this.download_pics;
+        this.download_pics
+    }
+
+    fn flip_static_html(this: &mut Self) -> bool {
+        this.static_html = !this.static_html;
+        this.static_html
+    }
+
     /// 将快照写入表单（含各输入框与清晰度下拉）。
     fn apply_config(&mut self, cfg: Config, window: &mut Window, cx: &mut Context<Self>) {
         self.download_pics = cfg.download_pictures;
@@ -178,6 +193,56 @@ impl SettingsView {
         self.snapshot = Some(cfg);
         self.load_error = None;
         cx.notify();
+    }
+
+    /// 重置按钮逻辑：用快照恢复表单。闭包里只调它。
+    fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(cfg) = self.snapshot.clone() {
+            self.apply_config(cfg, window, cx);
+        }
+    }
+
+    /// 保存按钮逻辑：收集 → 校验 → Actor 落盘 → 刷新快照。闭包里只调它。
+    fn save_config(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cfg = match self.collect_config(cx) {
+            Ok(cfg) => cfg,
+            Err(msg) => {
+                notify_error(window, cx, "设置有误", &msg);
+                return;
+            }
+        };
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.saving = true;
+        cx.notify();
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = client.set_config(cfg.clone()).await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match result {
+                    Ok(()) => {
+                        done.update(cx, |v, cx| {
+                            v.snapshot = Some(cfg);
+                            v.saving = false;
+                            cx.notify();
+                        });
+                        notify_success(window, cx, "设置已保存");
+                    }
+                    Err(e) => {
+                        done.update(cx, |v, cx| {
+                            v.saving = false;
+                            cx.notify();
+                        });
+                        notify_error(window, cx, "保存设置失败", &e);
+                    }
+                });
+            });
+        })
+        .detach();
     }
 
     /// 从表单收集为 `Config`（以快照为底，只覆盖本页可编辑字段）。
@@ -243,118 +308,70 @@ fn spawn_load(
     .detach();
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // 加载中 / 加载失败占位。
-        if self.snapshot.is_none() {
-            let mut col = v_flex()
-                .gap_3()
-                .items_center()
-                .justify_center()
-                .size_full()
-                .child(div().child(if self.load_error.is_some() {
-                    "设置加载失败"
-                } else {
-                    "正在加载设置…"
-                }));
-            if let Some(err) = self.load_error.clone() {
-                col = col.child(div().text_sm().child(err));
-                let view = cx.entity();
-                let window_handle = window.window_handle();
-                col = col.child(
-                    Button::new("retry-load-config")
-                        .primary()
-                        .label("重试")
-                        .on_click(move |_, _, cx: &mut App| {
-                            spawn_load(view.downgrade(), window_handle, cx);
-                        }),
-                );
-            }
-            return col.into_any_element();
-        }
-
+impl SettingsView {
+    /// 三个开关（宽屏两列、窄屏单列）。
+    fn render_switches(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let row =
             |id: &'static str, label: &'static str, checked: bool, flip: fn(&mut Self) -> bool| {
                 Self::switch_row(id, label, checked, &view, flip)
             };
-
-        let switches = if is_wide(window) {
+        let dark = || {
+            row(
+                "dark-mode",
+                "暗色模式",
+                self.dark_mode,
+                Self::flip_dark_mode,
+            )
+        };
+        let pics = || {
+            row(
+                "dl-pics",
+                "下载图片",
+                self.download_pics,
+                Self::flip_download_pics,
+            )
+        };
+        let html = || {
+            row(
+                "static-html",
+                "生成纯静态 HTML（无点击放大等功能）",
+                self.static_html,
+                Self::flip_static_html,
+            )
+        };
+        if is_wide(window) {
             v_flex()
                 .gap_3()
                 .child(
                     h_flex()
                         .gap_4()
-                        .child(div().flex_1().child(row(
-                            "dark-mode",
-                            "暗色模式",
-                            self.dark_mode,
-                            |this| {
-                                this.dark_mode = !this.dark_mode;
-                                this.dark_mode
-                            },
-                        )))
-                        .child(div().flex_1().child(row(
-                            "dl-pics",
-                            "下载图片",
-                            self.download_pics,
-                            |this| {
-                                this.download_pics = !this.download_pics;
-                                this.download_pics
-                            },
-                        ))),
+                        .child(div().flex_1().child(dark()))
+                        .child(div().flex_1().child(pics())),
                 )
-                .child(row(
-                    "static-html",
-                    "生成纯静态 HTML（无点击放大等功能）",
-                    self.static_html,
-                    {
-                        |this: &mut Self| {
-                            this.static_html = !this.static_html;
-                            this.static_html
-                        }
-                    },
-                ))
+                .child(html())
                 .into_any_element()
         } else {
             v_flex()
                 .gap_3()
-                .child(row(
-                    "dark-mode",
-                    "暗色模式",
-                    self.dark_mode,
-                    |this: &mut Self| {
-                        this.dark_mode = !this.dark_mode;
-                        this.dark_mode
-                    },
-                ))
-                .child(row(
-                    "dl-pics",
-                    "下载图片",
-                    self.download_pics,
-                    |this: &mut Self| {
-                        this.download_pics = !this.download_pics;
-                        this.download_pics
-                    },
-                ))
-                .child(row(
-                    "static-html",
-                    "生成纯静态 HTML（无点击放大等功能）",
-                    self.static_html,
-                    |this: &mut Self| {
-                        this.static_html = !this.static_html;
-                        this.static_html
-                    },
-                ))
+                .child(dark())
+                .child(pics())
+                .child(html())
                 .into_any_element()
-        };
+        }
+    }
 
-        let quality = Select::new(&self.quality_select).w_full();
-
-        let numbers = if is_wide(window) {
+    /// 清晰度下拉 + 每 HTML 微博数。
+    fn render_numbers(&self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+        if is_wide(window) {
             h_flex()
                 .gap_3()
-                .child(div().flex_1().min_w(px(240.)).child(quality))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(240.))
+                        .child(Select::new(&self.quality_select).w_full()),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -368,35 +385,24 @@ impl Render for SettingsView {
                 .child(Select::new(&self.quality_select).w_full())
                 .child(Input::new(&self.per_html_input))
                 .into_any_element()
-        };
+        }
+    }
 
-        let advanced_grid = if is_wide(window) {
+    /// 高级设置 8 个输入框（宽屏两列、窄屏单列）。
+    fn render_advanced(&self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+        let pair = |a: &Entity<InputState>, b: &Entity<InputState>| {
+            h_flex()
+                .gap_3()
+                .child(div().flex_1().child(Input::new(a)))
+                .child(div().flex_1().child(Input::new(b)))
+        };
+        if is_wide(window) {
             v_flex()
                 .gap_3()
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().child(Input::new(&self.adv_backup_interval)))
-                        .child(div().flex_1().child(Input::new(&self.adv_other_interval))),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().child(Input::new(&self.adv_fetch_count)))
-                        .child(div().flex_1().child(Input::new(&self.adv_retry))),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().child(Input::new(&self.adv_timeout)))
-                        .child(div().flex_1().child(Input::new(&self.adv_pic_path))),
-                )
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().child(Input::new(&self.adv_video_path)))
-                        .child(div().flex_1().child(Input::new(&self.adv_dev_path))),
-                )
+                .child(pair(&self.adv_backup_interval, &self.adv_other_interval))
+                .child(pair(&self.adv_fetch_count, &self.adv_retry))
+                .child(pair(&self.adv_timeout, &self.adv_pic_path))
+                .child(pair(&self.adv_video_path, &self.adv_dev_path))
                 .into_any_element()
         } else {
             v_flex()
@@ -410,12 +416,83 @@ impl Render for SettingsView {
                 .child(Input::new(&self.adv_video_path))
                 .child(Input::new(&self.adv_dev_path))
                 .into_any_element()
-        };
+        }
+    }
 
-        let busy = self.saving;
-        let save_view = view.clone();
+    /// 底部重置 / 保存按钮行。
+    fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
         let reset_view = view.clone();
+        let save_view = view.clone();
         let save_window = window.window_handle();
+        let busy = self.saving;
+        h_flex()
+            .gap_2()
+            .justify_end()
+            .child(
+                Button::new("reset-config")
+                    .ghost()
+                    .label("重置")
+                    .disabled(busy)
+                    .on_click(move |_, window, cx: &mut App| {
+                        reset_view.update(cx, |v, cx| v.reset_form(window, cx));
+                    }),
+            )
+            .child(
+                Button::new("save-config")
+                    .primary()
+                    .label(if busy { "保存中…" } else { "保存" })
+                    .disabled(busy)
+                    .on_click(move |_, window, cx: &mut App| {
+                        save_view.update(cx, |v, cx| v.save_config(save_window, window, cx));
+                    }),
+            )
+            .into_any_element()
+    }
+
+    /// 快照未就绪时的加载中 / 加载失败占位。
+    fn render_loading(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = v_flex()
+            .gap_3()
+            .items_center()
+            .justify_center()
+            .size_full()
+            .child(div().child(if self.load_error.is_some() {
+                "设置加载失败"
+            } else {
+                "正在加载设置…"
+            }));
+        if let Some(err) = self.load_error.clone() {
+            col = col.child(div().text_sm().child(err));
+            let view = cx.entity();
+            let window_handle = window.window_handle();
+            col = col.child(
+                Button::new("retry-load-config")
+                    .primary()
+                    .label("重试")
+                    .on_click(move |_, _, cx: &mut App| {
+                        spawn_load(view.downgrade(), window_handle, cx);
+                    }),
+            );
+        }
+        col.into_any_element()
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 快照未就绪：加载中 / 加载失败占位。
+        if self.snapshot.is_none() {
+            return self.render_loading(window, cx);
+        }
+
+        let switches = self.render_switches(window, cx);
+
+        let numbers = self.render_numbers(window, cx);
+
+        let advanced_grid = self.render_advanced(window, cx);
+
+        let actions = self.render_actions(window, cx);
 
         h_flex()
             .justify_center()
@@ -442,84 +519,9 @@ impl Render for SettingsView {
                                         .child(advanced_grid),
                                 ),
                             )
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .justify_end()
-                                    .child(
-                                        Button::new("reset-config")
-                                            .ghost()
-                                            .label("重置")
-                                            .disabled(busy)
-                                            .on_click(move |_, window, cx: &mut App| {
-                                                cx.update_entity(&reset_view, |v, cx| {
-                                                    if let Some(cfg) = v.snapshot.clone() {
-                                                        v.apply_config(cfg, window, cx);
-                                                    }
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::new("save-config")
-                                            .primary()
-                                            .label(if busy { "保存中…" } else { "保存" })
-                                            .disabled(busy)
-                                            .on_click(move |_, window, cx: &mut App| {
-                                        let cfg = match cx
-                                            .update_entity(&save_view, |v, cx| v.collect_config(cx))
-                                        {
-                                            Ok(cfg) => cfg,
-                                            Err(msg) => {
-                                                notify_error(window, cx, "设置有误", &msg);
-                                                return;
-                                            }
-                                        };
-                                        let client: BackendClient =
-                                            cx.read_global(|c: &BackendClient, _| c.clone());
-                                        cx.update_entity(&save_view, |v, cx| {
-                                            v.saving = true;
-                                            cx.notify();
-                                        });
-                                        let done_view = save_view.clone();
-                                        cx.spawn(async move |cx| {
-                                            let result = client.set_config(cfg.clone()).await;
-                                            cx.update(|cx| {
-                                                let _ = save_window.update(cx, |_, window, cx| {
-                                                    match result {
-                                                        Ok(()) => {
-                                                            done_view.update(cx, |v, cx| {
-                                                                v.snapshot = Some(cfg);
-                                                                v.saving = false;
-                                                                cx.notify();
-                                                            });
-                                                            notify_success(
-                                                                window,
-                                                                cx,
-                                                                "设置已保存",
-                                                            );
-                                                        }
-                                                        Err(e) => {
-                                                            done_view.update(cx, |v, cx| {
-                                                                v.saving = false;
-                                                                cx.notify();
-                                                            });
-                                                            notify_error(
-                                                                window,
-                                                                cx,
-                                                                "保存设置失败",
-                                                                &e,
-                                                            );
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                        })
-                                        .detach();
-                                    }),
-                            ),
+                            .child(actions),
                     ),
-                ),
-            )
+                )
             .into_any_element()
     }
 }
