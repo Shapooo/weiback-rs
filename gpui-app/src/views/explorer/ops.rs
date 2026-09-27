@@ -1,0 +1,88 @@
+//! 内容浏览页的查询执行层：筛选组装产物 + 单页查询。
+//!
+//! 纯逻辑，无渲染；通过 `Entity<ExplorerView>` 写回，与 `mod.rs` 的渲染分离。
+
+use gpui_kit::{AppContext as _, *};
+use weiback::core::task::{PostQuery, SearchTerm};
+
+use super::{ExplorerView, POSTS_PER_PAGE};
+use crate::backend::{BackendClient, notify_error};
+use crate::components::post_card::PostCardView;
+
+/// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
+const MAX_CARD_IMAGES: usize = 3;
+
+#[derive(Clone, Default)]
+pub(crate) struct CollectedFilters {
+    pub(crate) user_id: Option<i64>,
+    pub(crate) search_term: Option<SearchTerm>,
+    pub(crate) start_date: Option<i64>,
+    pub(crate) end_date: Option<i64>,
+    pub(crate) is_favorited: bool,
+    pub(crate) reverse_order: bool,
+}
+
+/// 执行一页查询：用户输入在延续里重新解析，结果建成卡片 Entity。
+/// 若请求页超出总页（筛选收窄后页码过期），自动纠正到末页重查一次。
+pub(crate) fn execute_query(
+    view: Entity<ExplorerView>,
+    filters: CollectedFilters,
+    page: u32,
+    window_handle: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+) {
+    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+    view.update(cx, |v, cx| {
+        v.busy = true;
+        cx.notify();
+    });
+    let done = view.clone();
+    let wh = window_handle;
+    cx.spawn(async move |cx| {
+        let query = PostQuery {
+            user_id: filters.user_id,
+            start_date: filters.start_date,
+            end_date: filters.end_date,
+            search_term: filters.search_term.clone(),
+            is_favorited: filters.is_favorited,
+            reverse_order: filters.reverse_order,
+            page,
+            posts_per_page: POSTS_PER_PAGE,
+        };
+        let result = client.query_posts(query).await;
+        cx.update(|cx| {
+            let _ = wh.update(cx, |_, window, cx| match result {
+                Ok(paged) => {
+                    let total_pages =
+                        (paged.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32;
+                    if page > total_pages && paged.total_items > 0 {
+                        execute_query(done.clone(), filters.clone(), total_pages, wh, cx);
+                        return;
+                    }
+                    done.update(cx, |v, cx| {
+                        v.total_items = paged.total_items;
+                        v.page = page;
+                        v.queried = true;
+                        v.busy = false;
+                        v.cards = paged
+                            .posts
+                            .into_iter()
+                            .map(|info| {
+                                cx.new(|cx| PostCardView::new(info, MAX_CARD_IMAGES, window, cx))
+                            })
+                            .collect();
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    done.update(cx, |v, cx| {
+                        v.busy = false;
+                        cx.notify();
+                    });
+                    notify_error(window, cx, "查询失败", &e);
+                }
+            });
+        });
+    })
+    .detach();
+}

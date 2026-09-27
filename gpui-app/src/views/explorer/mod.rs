@@ -8,6 +8,10 @@
 //! 未做（后续）：批量操作（导出/重备份）、单卡操作、全文预览/大图、
 //! 富文本、跳页输入、UTC/本地时区对齐。
 
+mod ops;
+
+use ops::{CollectedFilters, execute_query};
+
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
@@ -21,19 +25,18 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
-use weiback::core::task::{PostQuery, SearchTerm};
+use weiback::core::task::SearchTerm;
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, notify_error};
+use crate::backend::notify_error;
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
 use crate::components::user_selector::UserSelector;
 
 /// 正文搜索模式下拉。
 const SEARCH_MODES: [&str; 2] = ["模糊", "严格"];
 
-/// 与 Tauri 版一致：12 条/页，卡片内最多 3 张缩略图。
-const POSTS_PER_PAGE: u32 = 12;
-const MAX_CARD_IMAGES: usize = 3;
+/// 与 Tauri 版一致：12 条/页。
+pub(crate) const POSTS_PER_PAGE: u32 = 12;
 /// 内容区宽度估算：视口减侧边栏（展开 220；折叠 48，此时少算列偏安全，
 /// 卡片只会更宽不会溢出）减右列 p_5 两侧内边距。
 const SIDEBAR_WIDTH_PX: f32 = 220.0;
@@ -56,11 +59,11 @@ pub struct ExplorerView {
     date_range: Entity<DatePickerState>,
     fav_only: bool,
     reverse_result: bool,
-    cards: Vec<Entity<PostCardView>>,
-    total_items: u64,
-    page: u32,
-    queried: bool,
-    busy: bool,
+    pub(crate) cards: Vec<Entity<PostCardView>>,
+    pub(crate) total_items: u64,
+    pub(crate) page: u32,
+    pub(crate) queried: bool,
+    pub(crate) busy: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -157,81 +160,6 @@ impl ExplorerView {
     fn total_pages(&self) -> u32 {
         (self.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32
     }
-}
-
-#[derive(Clone, Default)]
-struct CollectedFilters {
-    user_id: Option<i64>,
-    search_term: Option<SearchTerm>,
-    start_date: Option<i64>,
-    end_date: Option<i64>,
-    is_favorited: bool,
-    reverse_order: bool,
-}
-
-/// 执行一页查询：用户输入在延续里重新解析，结果建成卡片 Entity。
-/// 若请求页超出总页（筛选收窄后页码过期），自动纠正到末页重查一次。
-fn execute_query(
-    view: Entity<ExplorerView>,
-    filters: CollectedFilters,
-    page: u32,
-    window_handle: gpui_kit::AnyWindowHandle,
-    cx: &mut App,
-) {
-    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-    view.update(cx, |v, cx| {
-        v.busy = true;
-        cx.notify();
-    });
-    let done = view.clone();
-    let wh = window_handle;
-    cx.spawn(async move |cx| {
-        let query = PostQuery {
-            user_id: filters.user_id,
-            start_date: filters.start_date,
-            end_date: filters.end_date,
-            search_term: filters.search_term.clone(),
-            is_favorited: filters.is_favorited,
-            reverse_order: filters.reverse_order,
-            page,
-            posts_per_page: POSTS_PER_PAGE,
-        };
-        let result = client.query_posts(query).await;
-        cx.update(|cx| {
-            let _ = wh.update(cx, |_, window, cx| match result {
-                Ok(paged) => {
-                    let total_pages =
-                        (paged.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32;
-                    if page > total_pages && paged.total_items > 0 {
-                        execute_query(done.clone(), filters.clone(), total_pages, wh, cx);
-                        return;
-                    }
-                    done.update(cx, |v, cx| {
-                        v.total_items = paged.total_items;
-                        v.page = page;
-                        v.queried = true;
-                        v.busy = false;
-                        v.cards = paged
-                            .posts
-                            .into_iter()
-                            .map(|info| {
-                                cx.new(|cx| PostCardView::new(info, MAX_CARD_IMAGES, window, cx))
-                            })
-                            .collect();
-                        cx.notify();
-                    });
-                }
-                Err(e) => {
-                    done.update(cx, |v, cx| {
-                        v.busy = false;
-                        cx.notify();
-                    });
-                    notify_error(window, cx, "查询失败", &e);
-                }
-            });
-        });
-    })
-    .detach();
 }
 
 /// 加载骨架屏：模仿卡片结构（头像行 + 两行正文 + 三张缩略图）。
