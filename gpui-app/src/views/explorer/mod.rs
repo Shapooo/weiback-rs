@@ -25,11 +25,12 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
-use tracing::warn;
-use weiback::core::task::SearchTerm;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::{error, info, warn};
+use weiback::core::task::{ExportJobOptions, ExportOutputConfig, SearchTerm};
 
 use super::common::is_wide;
-use crate::backend::notify_error;
+use crate::backend::{BackendClient, BackendResult, notify_error, notify_info, notify_success};
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
@@ -225,6 +226,129 @@ impl ExplorerView {
         }
     }
 
+    /// 导出 HTML：原生目录选择 → 全量查询组装 → 入队。闭包里只调它。
+    fn export_posts(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        let filters = match view.read(cx).collect_filters(cx) {
+            Ok(f) => f,
+            Err(msg) => {
+                warn!("export rejected: {msg}");
+                let _ = wh.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "导出失败", &msg);
+                });
+                return;
+            }
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择导出目录".into()),
+        });
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        cx.spawn(async move |cx| {
+            let dir = match picked.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                _ => {
+                    cx.update(|cx| {
+                        let _ = wh.update(cx, |_, window, cx| {
+                            notify_info(window, cx, "已取消导出");
+                        });
+                    });
+                    return;
+                }
+            };
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let options = ExportJobOptions {
+                query: filters.to_batch_query(),
+                output: ExportOutputConfig {
+                    task_name: format!("weiback_export_{now}"),
+                    export_dir: dir,
+                },
+            };
+            let result = client.export_posts(options).await;
+            cx.update(|cx| {
+                let _ = wh.update(cx, |_, window, cx| match &result {
+                    Ok(()) => {
+                        info!("export enqueued");
+                        notify_success(window, cx, "导出任务已成功启动")
+                    }
+                    Err(e) => {
+                        error!("export failed to start: {e}");
+                        notify_error(window, cx, "启动导出任务失败", e)
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 重备份筛选结果（全量查询）。闭包里只调它。
+    fn rebackup_posts(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        Self::run_batch(
+            view,
+            wh,
+            cx,
+            "rebackup",
+            "批量重新备份任务已成功启动",
+            |client, query| async move { client.rebackup_posts(query).await },
+        );
+    }
+
+    /// 重备份缺失图片（全量查询）。闭包里只调它。
+    fn rebackup_missing_images(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        Self::run_batch(
+            view,
+            wh,
+            cx,
+            "rebackup-missing",
+            "重新备份缺失图片任务已成功启动",
+            |client, query| async move { client.rebackup_missing_images(query).await },
+        );
+    }
+
+    /// 两个重备份按钮的公共流程：解析筛选 → 全量查询 → 入队 → 上屏。
+    fn run_batch<Fut>(
+        view: &Entity<Self>,
+        wh: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+        action: &'static str,
+        success_msg: &'static str,
+        run: impl FnOnce(BackendClient, weiback::core::task::PostQuery) -> Fut + Send + 'static,
+    ) where
+        Fut: Future<Output = BackendResult<()>> + Send + 'static,
+    {
+        let query = match view.read(cx).collect_filters(cx) {
+            Ok(f) => f.to_batch_query(),
+            Err(msg) => {
+                warn!("{action} rejected: {msg}");
+                let _ = wh.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "任务启动失败", &msg);
+                });
+                return;
+            }
+        };
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        cx.spawn(async move |cx| {
+            let result = run(client, query).await;
+            cx.update(|cx| {
+                let _ = wh.update(cx, |_, window, cx| match &result {
+                    Ok(()) => {
+                        info!("{action} enqueued");
+                        notify_success(window, cx, success_msg)
+                    }
+                    Err(e) => {
+                        error!("{action} failed to start: {e}");
+                        notify_error(window, cx, "任务启动失败", e)
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+
     /// 清空筛选复位（含日期与页码）。闭包里只调它。
     fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.selector.update(cx, |s, cx| s.clear(window, cx));
@@ -286,6 +410,12 @@ impl ExplorerView {
         let query_view = view.clone();
         let query_window = window.window_handle();
         let clear_view = view.clone();
+        let export_view = view.clone();
+        let export_window = window.window_handle();
+        let rebackup_view = view.clone();
+        let rebackup_window = window.window_handle();
+        let missing_view = view.clone();
+        let missing_window = window.window_handle();
         // 本地忙（乐观）或全局有任务在跑时禁用查询。
         let busy = self.busy || self.monitor.read(cx).is_busy();
         v_flex()
@@ -347,25 +477,25 @@ impl ExplorerView {
                     .child(
                         Button::new("export-posts")
                             .label("导出为 HTML")
-                            .on_click(|_, _, _| {
-                                // TODO: 将当前筛选组装为导出任务（对标 Tauri 版导出对话框）。
-                                warn!("export_posts() (unimplemented)");
+                            .disabled(busy)
+                            .on_click(move |_, _, cx: &mut App| {
+                                Self::export_posts(&export_view, export_window, cx);
                             }),
                     )
                     .child(
                         Button::new("rebackup-posts")
                             .label("重新备份筛选结果")
-                            .on_click(|_, _, _| {
-                                // TODO: 将当前筛选组装为重备份任务。
-                                warn!("rebackup_posts() (unimplemented)");
+                            .disabled(busy)
+                            .on_click(move |_, _, cx: &mut App| {
+                                Self::rebackup_posts(&rebackup_view, rebackup_window, cx);
                             }),
                     )
                     .child(
                         Button::new("rebackup-missing")
                             .label("重新备份缺失图片")
-                            .on_click(|_, _, _| {
-                                // TODO: 将当前筛选组装为缺失图片重备份任务。
-                                warn!("rebackup_missing_images() (unimplemented)");
+                            .disabled(busy)
+                            .on_click(move |_, _, cx: &mut App| {
+                                Self::rebackup_missing_images(&missing_view, missing_window, cx);
                             }),
                     ),
             )

@@ -23,6 +23,22 @@ pub(crate) struct CollectedFilters {
     pub(crate) reverse_order: bool,
 }
 
+impl CollectedFilters {
+    /// 批量操作用全量查询：从第 1 页、足够大的页长取全部（对标 Tauri 版）。
+    pub(crate) fn to_batch_query(&self) -> PostQuery {
+        PostQuery {
+            user_id: self.user_id,
+            start_date: self.start_date,
+            end_date: self.end_date,
+            search_term: self.search_term.clone(),
+            is_favorited: self.is_favorited,
+            reverse_order: self.reverse_order,
+            page: 1,
+            posts_per_page: 1_000_000,
+        }
+    }
+}
+
 /// 执行一页查询：用户输入在延续里重新解析，结果建成卡片 Entity。
 /// 若请求页超出总页（筛选收窄后页码过期），自动纠正到末页重查一次。
 pub(crate) fn execute_query(
