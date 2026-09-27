@@ -18,28 +18,15 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use weiback::config::Config;
-use weiback::models::PictureDefinition;
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_success};
 
+mod ops;
+use ops::{QUALITY_DEFS, quality_to_idx, spawn_load};
+
 /// 图片清晰度下拉（顺序与 Tauri 版一致）。
 const QUALITIES: [&str; 7] = ["原始尺寸", "高", "中高", "中", "中低", "低", "缩略图"];
-
-/// `QUALITIES` 下标 <-> `PictureDefinition` 映射（顺序与 Tauri 版一致）。
-const QUALITY_DEFS: [PictureDefinition; 7] = [
-    PictureDefinition::RealOriginal,
-    PictureDefinition::Largest,
-    PictureDefinition::Mw2000,
-    PictureDefinition::Original,
-    PictureDefinition::Large,
-    PictureDefinition::Bmiddle,
-    PictureDefinition::Thumbnail,
-];
-
-fn quality_to_idx(def: PictureDefinition) -> usize {
-    QUALITY_DEFS.iter().position(|d| *d == def).unwrap_or(0)
-}
 
 pub struct SettingsView {
     per_html_input: Entity<InputState>,
@@ -58,7 +45,7 @@ pub struct SettingsView {
     static_html: bool,
     /// 上次加载/保存的快照；`None` = 尚未加载成功。
     snapshot: Option<Config>,
-    load_error: Option<String>,
+    pub(crate) load_error: Option<String>,
     saving: bool,
     _subs: Vec<Subscription>,
 }
@@ -153,7 +140,12 @@ impl SettingsView {
     }
 
     /// 将快照写入表单（含各输入框与清晰度下拉）。
-    fn apply_config(&mut self, cfg: Config, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_config(
+        &mut self,
+        cfg: Config,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.download_pics = cfg.download_pictures;
         self.static_html = cfg.static_html;
         self.quality_idx = quality_to_idx(cfg.picture_definition);
@@ -279,33 +271,6 @@ impl SettingsView {
             ..base
         })
     }
-}
-
-/// 经 Actor 加载配置并填充表单（打开页面 / 重试时调用）。
-fn spawn_load(
-    view: WeakEntity<SettingsView>,
-    window_handle: gpui_kit::AnyWindowHandle,
-    cx: &mut App,
-) {
-    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-    cx.spawn(async move |cx| {
-        let result = client.get_config().await;
-        cx.update(|cx| {
-            let _ = window_handle.update(cx, |_, window, cx| match result {
-                Ok(cfg) => {
-                    let _ = view.update(cx, |v, cx| v.apply_config(cfg, window, cx));
-                }
-                Err(e) => {
-                    let _ = view.update(cx, |v, cx| {
-                        v.load_error = Some(e.clone());
-                        cx.notify();
-                    });
-                    notify_error(window, cx, "加载设置失败", &e);
-                }
-            });
-        });
-    })
-    .detach();
 }
 
 impl SettingsView {
