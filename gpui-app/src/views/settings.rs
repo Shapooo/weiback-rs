@@ -1,15 +1,42 @@
-//! 设置页：开关 / 下拉 / 数字输入 / 高级设置分组。
-//! 内容居中收窄；保存/重置均为 stub。
+//! 设置页：读写后端 `Config`。
+//!
+//! - 打开页面即经 `BackendClient::get_config` 加载并填充表单；
+//! - 保存：将表单收集为 `Config` 经 `set_config` 落盘，成功刷新快照；
+//! - 重置：将表单恢复为上次加载/保存的快照；
+//! - 后端错误与数字解析错误经 `Notification` 上屏。
+//!
+//! 未接入（后续）：脏检查禁用按钮、路径选择器、`dark_mode` 接主题系统。
 
+use std::time::Duration;
+
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use weiback::config::Config;
+use weiback::models::PictureDefinition;
 
 use super::common::{cycle_select, is_wide};
 use crate::app::QUALITIES;
+use crate::backend::{BackendClient, notify_error, notify_success};
+
+/// `QUALITIES` 下标 <-> `PictureDefinition` 映射（顺序与 Tauri 版一致）。
+const QUALITY_DEFS: [PictureDefinition; 7] = [
+    PictureDefinition::RealOriginal,
+    PictureDefinition::Largest,
+    PictureDefinition::Mw2000,
+    PictureDefinition::Original,
+    PictureDefinition::Large,
+    PictureDefinition::Bmiddle,
+    PictureDefinition::Thumbnail,
+];
+
+fn quality_to_idx(def: PictureDefinition) -> usize {
+    QUALITY_DEFS.iter().position(|d| *d == def).unwrap_or(0)
+}
 
 pub struct SettingsView {
     per_html_input: Entity<InputState>,
@@ -25,6 +52,10 @@ pub struct SettingsView {
     dark_mode: bool,
     download_pics: bool,
     static_html: bool,
+    /// 上次加载/保存的快照；`None` = 尚未加载成功。
+    snapshot: Option<Config>,
+    load_error: Option<String>,
+    saving: bool,
 }
 
 impl SettingsView {
@@ -32,7 +63,7 @@ impl SettingsView {
         let text = |window: &mut Window, cx: &mut Context<Self>, ph: &str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
-        Self {
+        let this = Self {
             per_html_input: text(window, cx, "每个 HTML 文件包含的微博数，默认 200"),
             adv_backup_interval: text(window, cx, "备份任务间隔（秒）"),
             adv_other_interval: text(window, cx, "其他任务间隔（秒）"),
@@ -46,7 +77,12 @@ impl SettingsView {
             dark_mode: false,
             download_pics: true,
             static_html: false,
-        }
+            snapshot: None,
+            load_error: None,
+            saving: false,
+        };
+        spawn_load(cx.weak_entity(), window.window_handle(), cx);
+        this
     }
 
     fn switch_row(
@@ -69,10 +105,139 @@ impl SettingsView {
                 });
             })
     }
+
+    /// 将快照写入表单（含各输入框）。
+    fn apply_config(&mut self, cfg: Config, window: &mut Window, cx: &mut Context<Self>) {
+        self.download_pics = cfg.download_pictures;
+        self.static_html = cfg.static_html;
+        self.quality_idx = quality_to_idx(cfg.picture_definition);
+        let mut set = |input: &Entity<InputState>, value: String| {
+            cx.update_entity(input, |s, cx| s.set_value(value, window, cx));
+        };
+        set(&self.per_html_input.clone(), cfg.posts_per_html.to_string());
+        set(
+            &self.adv_backup_interval.clone(),
+            cfg.backup_task_interval.as_secs().to_string(),
+        );
+        set(
+            &self.adv_other_interval.clone(),
+            cfg.other_task_interval.as_secs().to_string(),
+        );
+        set(&self.adv_fetch_count.clone(), cfg.posts_count.to_string());
+        set(
+            &self.adv_retry.clone(),
+            cfg.sdk_config.retry_times.to_string(),
+        );
+        set(
+            &self.adv_timeout.clone(),
+            cfg.sdk_config.timeout.as_secs().to_string(),
+        );
+        set(
+            &self.adv_pic_path.clone(),
+            cfg.picture_path.to_string_lossy().into_owned(),
+        );
+        set(
+            &self.adv_video_path.clone(),
+            cfg.video_path.to_string_lossy().into_owned(),
+        );
+        self.snapshot = Some(cfg);
+        self.load_error = None;
+        cx.notify();
+    }
+
+    /// 从表单收集为 `Config`（以快照为底，只覆盖本页可编辑字段）。
+    fn collect_config(&self, cx: &App) -> Result<Config, String> {
+        let base = self.snapshot.clone().ok_or("设置尚未加载完成")?;
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
+        let parse_u32 = |raw: String, name: &str| {
+            raw.parse::<u32>()
+                .map_err(|_| format!("{name}必须是数字，当前值：{raw:?}"))
+        };
+        let posts_per_html = parse_u32(text(&self.per_html_input), "每个 HTML 微博数")?;
+        let backup_secs = parse_u32(text(&self.adv_backup_interval), "备份任务间隔")?;
+        let other_secs = parse_u32(text(&self.adv_other_interval), "其他任务间隔")?;
+        let posts_count = parse_u32(text(&self.adv_fetch_count), "单次抓取数")?;
+        let retry_raw = text(&self.adv_retry);
+        let retry_times = retry_raw
+            .parse::<u8>()
+            .map_err(|_| format!("接口重试次数必须是数字，当前值：{retry_raw:?}"))?;
+        let timeout_secs = parse_u32(text(&self.adv_timeout), "接口超时时间")?;
+        let mut sdk_config = base.sdk_config;
+        sdk_config.retry_times = retry_times;
+        sdk_config.timeout = Duration::from_secs(timeout_secs as u64);
+        Ok(Config {
+            download_pictures: self.download_pics,
+            picture_definition: QUALITY_DEFS[self.quality_idx],
+            backup_task_interval: Duration::from_secs(backup_secs as u64),
+            other_task_interval: Duration::from_secs(other_secs as u64),
+            posts_per_html,
+            posts_count,
+            static_html: self.static_html,
+            picture_path: text(&self.adv_pic_path).into(),
+            video_path: text(&self.adv_video_path).into(),
+            sdk_config,
+            ..base
+        })
+    }
+}
+
+/// 经 Actor 加载配置并填充表单（打开页面 / 重试时调用）。
+fn spawn_load(
+    view: WeakEntity<SettingsView>,
+    window_handle: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+) {
+    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+    cx.spawn(async move |cx| {
+        let result = client.get_config().await;
+        cx.update(|cx| {
+            let _ = window_handle.update(cx, |_, window, cx| match result {
+                Ok(cfg) => {
+                    let _ = view.update(cx, |v, cx| v.apply_config(cfg, window, cx));
+                }
+                Err(e) => {
+                    let _ = view.update(cx, |v, cx| {
+                        v.load_error = Some(e.clone());
+                        cx.notify();
+                    });
+                    notify_error(window, cx, "加载设置失败", &e);
+                }
+            });
+        });
+    })
+    .detach();
 }
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 加载中 / 加载失败占位。
+        if self.snapshot.is_none() {
+            let mut col = v_flex()
+                .gap_3()
+                .items_center()
+                .justify_center()
+                .size_full()
+                .child(div().child(if self.load_error.is_some() {
+                    "设置加载失败"
+                } else {
+                    "正在加载设置…"
+                }));
+            if let Some(err) = self.load_error.clone() {
+                col = col.child(div().text_sm().child(err));
+                let view = cx.entity();
+                let window_handle = window.window_handle();
+                col = col.child(
+                    Button::new("retry-load-config")
+                        .primary()
+                        .label("重试")
+                        .on_click(move |_, _, cx: &mut App| {
+                            spawn_load(view.downgrade(), window_handle, cx);
+                        }),
+                );
+            }
+            return col.into_any_element();
+        }
+
         let view = cx.entity();
         let row =
             |id: &'static str, label: &'static str, checked: bool, flip: fn(&mut Self) -> bool| {
@@ -222,6 +387,11 @@ impl Render for SettingsView {
                 .into_any_element()
         };
 
+        let busy = self.saving;
+        let save_view = view.clone();
+        let reset_view = view.clone();
+        let save_window = window.window_handle();
+
         h_flex()
             .justify_center()
             .child(
@@ -248,16 +418,77 @@ impl Render for SettingsView {
                         h_flex()
                             .gap_2()
                             .justify_end()
-                            .child(Button::new("reset-config").ghost().label("重置").on_click(
-                                |_, _, _| {
-                                    println!("[stub] reset config to defaults");
-                                },
-                            ))
-                            .child(Button::new("save-config").primary().label("保存").on_click(
-                                |_, _, _| {
-                                    println!("[stub] save_config()");
-                                },
-                            )),
+                            .child(
+                                Button::new("reset-config")
+                                    .ghost()
+                                    .label("重置")
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx: &mut App| {
+                                        cx.update_entity(&reset_view, |v, cx| {
+                                            if let Some(cfg) = v.snapshot.clone() {
+                                                v.apply_config(cfg, window, cx);
+                                            }
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("save-config")
+                                    .primary()
+                                    .label(if busy { "保存中…" } else { "保存" })
+                                    .disabled(busy)
+                                    .on_click(move |_, window, cx: &mut App| {
+                                        let cfg = match cx
+                                            .update_entity(&save_view, |v, cx| v.collect_config(cx))
+                                        {
+                                            Ok(cfg) => cfg,
+                                            Err(msg) => {
+                                                notify_error(window, cx, "设置有误", &msg);
+                                                return;
+                                            }
+                                        };
+                                        let client: BackendClient =
+                                            cx.read_global(|c: &BackendClient, _| c.clone());
+                                        cx.update_entity(&save_view, |v, cx| {
+                                            v.saving = true;
+                                            cx.notify();
+                                        });
+                                        let done_view = save_view.clone();
+                                        cx.spawn(async move |cx| {
+                                            let result = client.set_config(cfg.clone()).await;
+                                            cx.update(|cx| {
+                                                let _ = save_window.update(cx, |_, window, cx| {
+                                                    match result {
+                                                        Ok(()) => {
+                                                            done_view.update(cx, |v, cx| {
+                                                                v.snapshot = Some(cfg);
+                                                                v.saving = false;
+                                                                cx.notify();
+                                                            });
+                                                            notify_success(
+                                                                window,
+                                                                cx,
+                                                                "设置已保存",
+                                                            );
+                                                        }
+                                                        Err(e) => {
+                                                            done_view.update(cx, |v, cx| {
+                                                                v.saving = false;
+                                                                cx.notify();
+                                                            });
+                                                            notify_error(
+                                                                window,
+                                                                cx,
+                                                                "保存设置失败",
+                                                                &e,
+                                                            );
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                        })
+                                        .detach();
+                                    }),
+                            ),
                     ),
             )
             .into_any_element()
