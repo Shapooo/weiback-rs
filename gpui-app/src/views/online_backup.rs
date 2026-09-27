@@ -102,199 +102,235 @@ fn parse_pages(input: &Entity<InputState>, cx: &App) -> Result<u32, String> {
     Ok(n)
 }
 
+impl OnlineBackupView {
+    /// 用户备份按钮逻辑：解析用户与页数 → Actor 入队 → 上屏。闭包里只调它。
+    fn start_user_backup(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // 选择器内同步解析：选中 → id；无选中纯数字 → UID；
+        // 空 → 回退登录用户；无选中非数字 → 拦截。
+        let resolved = self.selector.read(cx).resolve_uid(cx);
+        let backup_type = BACKUP_TYPE_VALS[self.backup_type_idx];
+        let num_pages = match parse_pages(&self.user_pages_input, cx) {
+            Ok(n) => n,
+            Err(msg) => {
+                notify_error(window, cx, "备份页数有误", &msg);
+                return;
+            }
+        };
+        let uid_opt = match resolved {
+            Ok(uid) => uid,
+            Err(msg) => {
+                notify_error(window, cx, "备份失败", &msg);
+                return;
+            }
+        };
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.busy_user = true;
+        cx.notify();
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let uid = match uid_opt {
+                Some(uid) => uid,
+                None => match client.login_state().await {
+                    Ok(Some(user)) => user.id,
+                    _ => {
+                        cx.update(|cx| {
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                notify_error(
+                                    window,
+                                    cx,
+                                    "备份失败",
+                                    "请输入用户ID或选择一个用户（未登录时需填写）",
+                                );
+                            });
+                        });
+                        cx.update(|cx| {
+                            done.update(cx, |v, cx| {
+                                v.busy_user = false;
+                                cx.notify();
+                            });
+                        });
+                        return;
+                    }
+                },
+            };
+            let result = client
+                .backup_user(BackupUserPostsOptions {
+                    num_pages,
+                    uid,
+                    backup_type,
+                })
+                .await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match &result {
+                    Ok(()) => notify_success(window, cx, "用户备份任务已成功启动"),
+                    Err(e) => notify_error(window, cx, "备份失败", e),
+                });
+            });
+            cx.update(|cx| {
+                done.update(cx, |v, cx| {
+                    v.busy_user = false;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 收藏备份按钮逻辑。闭包里只调它。
+    fn start_fav_backup(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let num_pages = match parse_pages(&self.fav_pages_input, cx) {
+            Ok(n) => n,
+            Err(msg) => {
+                notify_error(window, cx, "备份页数有误", &msg);
+                return;
+            }
+        };
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.busy_fav = true;
+        cx.notify();
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = client
+                .backup_favorites(BackupFavoritesOptions { num_pages })
+                .await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match &result {
+                    Ok(()) => notify_success(window, cx, "收藏备份任务已成功启动"),
+                    Err(e) => notify_error(window, cx, "备份失败", e),
+                });
+            });
+            cx.update(|cx| {
+                done.update(cx, |v, cx| {
+                    v.busy_fav = false;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 取消已备份收藏按钮逻辑。闭包里只调它。
+    fn cancel_favorites(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        self.busy_unfav = true;
+        cx.notify();
+        let done = cx.entity();
+        cx.spawn(async move |_, cx| {
+            let result = client.unfavorite_posts().await;
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| match &result {
+                    Ok(()) => notify_success(window, cx, "开始取消已备份收藏"),
+                    Err(e) => notify_error(window, cx, "取消收藏失败", e),
+                });
+            });
+            cx.update(|cx| {
+                done.update(cx, |v, cx| {
+                    v.busy_unfav = false;
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// 用户备份卡片：选择器 + 类型 + 页数 + 提交按钮。
+    fn render_user_card(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let v = view.clone();
+        let wh = window.window_handle();
+        GroupBox::new()
+            .outline()
+            .title("用户备份")
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(UserSelector::render_input(&self.selector, cx))
+                    .child(self.selector.read(cx).render_hint(cx))
+                    .child(Select::new(&self.backup_type_select).w_full())
+                    .child(Input::new(&self.user_pages_input))
+                    .child(
+                        Button::new("backup-user")
+                            .primary()
+                            .w_full()
+                            .label(if self.busy_user {
+                                "任务进行中…"
+                            } else {
+                                "开始备份"
+                            })
+                            .disabled(self.busy_user)
+                            .on_click(move |_, window, cx: &mut App| {
+                                v.update(cx, |v, cx| v.start_user_backup(wh, window, cx));
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 收藏备份卡片：页数 + 备份/取消按钮。
+    fn render_fav_card(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let fav_view = view.clone();
+        let fav_window = window.window_handle();
+        let unfav_view = view.clone();
+        let unfav_window = window.window_handle();
+        GroupBox::new()
+            .outline()
+            .title("收藏备份")
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(Input::new(&self.fav_pages_input))
+                    .child(
+                        Button::new("backup-fav")
+                            .primary()
+                            .w_full()
+                            .label(if self.busy_fav {
+                                "任务进行中…"
+                            } else {
+                                "开始备份"
+                            })
+                            .disabled(self.busy_fav)
+                            .on_click(move |_, window, cx: &mut App| {
+                                fav_view
+                                    .update(cx, |v, cx| v.start_fav_backup(fav_window, window, cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("unfav")
+                            .w_full()
+                            .label(if self.busy_unfav {
+                                "任务进行中…"
+                            } else {
+                                "取消已备份收藏"
+                            })
+                            .disabled(self.busy_unfav)
+                            .on_click(move |_, _, cx: &mut App| {
+                                unfav_view.update(cx, |v, cx| v.cancel_favorites(unfav_window, cx));
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for OnlineBackupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity();
-        let user_card = GroupBox::new().outline().title("用户备份").child(
-            v_flex()
-                .gap_3()
-                .child(UserSelector::render_input(&self.selector, cx))
-                .child(self.selector.read(cx).render_hint(cx))
-                .child(Select::new(&self.backup_type_select).w_full())
-                .child(Input::new(&self.user_pages_input))
-                .child({
-                    let v = view.clone();
-                    let wh = window.window_handle();
-                    Button::new("backup-user")
-                        .primary()
-                        .w_full()
-                        .label(if self.busy_user { "任务进行中…" } else { "开始备份" })
-                        .disabled(self.busy_user)
-                        .on_click(move |_, _, cx: &mut App| {
-                            let selector = v.read(cx).selector.clone();
-                            // 选择器内同步解析：选中 → id；无选中纯数字 → UID；
-                            // 空 → 回退登录用户；无选中非数字 → 拦截。
-                            let resolved = selector.read(cx).resolve_uid(cx);
-                            let backup_type = BACKUP_TYPE_VALS[v.read(cx).backup_type_idx];
-                            let num_pages = match parse_pages(&v.read(cx).user_pages_input, cx) {
-                                Ok(n) => n,
-                                Err(msg) => {
-                                    let _ = wh.update(cx, |_, window, cx| {
-                                        notify_error(window, cx, "备份页数有误", &msg);
-                                    });
-                                    return;
-                                }
-                            };
-                            let uid_opt = match resolved {
-                                Ok(uid) => uid,
-                                Err(msg) => {
-                                    let _ = wh.update(cx, |_, window, cx| {
-                                        notify_error(window, cx, "备份失败", &msg);
-                                    });
-                                    return;
-                                }
-                            };
-                            let client: BackendClient =
-                                cx.read_global(|c: &BackendClient, _| c.clone());
-                            v.update(cx, |v, cx| {
-                                v.busy_user = true;
-                                cx.notify();
-                            });
-                            let done = v.clone();
-                            cx.spawn(async move |cx| {
-                                let uid = match uid_opt {
-                                    Some(uid) => uid,
-                                    None => match client.login_state().await {
-                                        Ok(Some(user)) => user.id,
-                                        _ => {
-                                            cx.update(|cx| {
-                                                let _ = wh.update(cx, |_, window, cx| {
-                                                    notify_error(
-                                                        window,
-                                                        cx,
-                                                        "备份失败",
-                                                        "请输入用户ID或选择一个用户（未登录时需填写）",
-                                                    );
-                                                });
-                                            });
-                                            cx.update(|cx| {
-                                                done.update(cx, |v, cx| {
-                                                    v.busy_user = false;
-                                                    cx.notify();
-                                                });
-                                            });
-                                            return;
-                                        }
-                                    },
-                                };
-                                let result = client
-                                    .backup_user(BackupUserPostsOptions {
-                                        num_pages,
-                                        uid,
-                                        backup_type,
-                                    })
-                                    .await;
-                                cx.update(|cx| {
-                                    let _ = wh.update(cx, |_, window, cx| match &result {
-                                        Ok(()) => notify_success(window, cx, "用户备份任务已成功启动"),
-                                        Err(e) => notify_error(window, cx, "备份失败", e),
-                                    });
-                                });
-                                cx.update(|cx| {
-                                    done.update(cx, |v, cx| {
-                                        v.busy_user = false;
-                                        cx.notify();
-                                    });
-                                });
-                            })
-                            .detach();
-                        })
-                }),
-        );
-
-        let fav_card = GroupBox::new().outline().title("收藏备份").child(
-            v_flex()
-                .gap_3()
-                .child(Input::new(&self.fav_pages_input))
-                .child({
-                    let v = view.clone();
-                    let wh = window.window_handle();
-                    Button::new("backup-fav")
-                        .primary()
-                        .w_full()
-                        .label(if self.busy_fav {
-                            "任务进行中…"
-                        } else {
-                            "开始备份"
-                        })
-                        .disabled(self.busy_fav)
-                        .on_click(move |_, _, cx: &mut App| {
-                            let num_pages = match parse_pages(&v.read(cx).fav_pages_input, cx) {
-                                Ok(n) => n,
-                                Err(msg) => {
-                                    let _ = wh.update(cx, |_, window, cx| {
-                                        notify_error(window, cx, "备份页数有误", &msg);
-                                    });
-                                    return;
-                                }
-                            };
-                            let client: BackendClient =
-                                cx.read_global(|c: &BackendClient, _| c.clone());
-                            v.update(cx, |v, cx| {
-                                v.busy_fav = true;
-                                cx.notify();
-                            });
-                            let done = v.clone();
-                            cx.spawn(async move |cx| {
-                                let result = client
-                                    .backup_favorites(BackupFavoritesOptions { num_pages })
-                                    .await;
-                                cx.update(|cx| {
-                                    let _ = wh.update(cx, |_, window, cx| match &result {
-                                        Ok(()) => {
-                                            notify_success(window, cx, "收藏备份任务已成功启动")
-                                        }
-                                        Err(e) => notify_error(window, cx, "备份失败", e),
-                                    });
-                                });
-                                cx.update(|cx| {
-                                    done.update(cx, |v, cx| {
-                                        v.busy_fav = false;
-                                        cx.notify();
-                                    });
-                                });
-                            })
-                            .detach();
-                        })
-                })
-                .child({
-                    let v = view.clone();
-                    let wh = window.window_handle();
-                    Button::new("unfav")
-                        .w_full()
-                        .label(if self.busy_unfav {
-                            "任务进行中…"
-                        } else {
-                            "取消已备份收藏"
-                        })
-                        .disabled(self.busy_unfav)
-                        .on_click(move |_, _, cx: &mut App| {
-                            let client: BackendClient =
-                                cx.read_global(|c: &BackendClient, _| c.clone());
-                            v.update(cx, |v, cx| {
-                                v.busy_unfav = true;
-                                cx.notify();
-                            });
-                            let done = v.clone();
-                            cx.spawn(async move |cx| {
-                                let result = client.unfavorite_posts().await;
-                                cx.update(|cx| {
-                                    let _ = wh.update(cx, |_, window, cx| match &result {
-                                        Ok(()) => notify_success(window, cx, "开始取消已备份收藏"),
-                                        Err(e) => notify_error(window, cx, "取消收藏失败", e),
-                                    });
-                                });
-                                cx.update(|cx| {
-                                    done.update(cx, |v, cx| {
-                                        v.busy_unfav = false;
-                                        cx.notify();
-                                    });
-                                });
-                            })
-                            .detach();
-                        })
-                }),
-        );
+        let user_card = self.render_user_card(window, cx);
+        let fav_card = self.render_fav_card(window, cx);
 
         if is_wide(window) {
             h_flex()
