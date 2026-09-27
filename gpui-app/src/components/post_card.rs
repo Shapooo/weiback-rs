@@ -11,12 +11,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::avatar::Avatar;
-use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{AttachedImage, PostInfo};
 
 use crate::backend::BackendClient;
+
+/// 卡片宽度上下限：宫格子项 `w(MIN) + flex_auto + min/max`，
+/// 列数与宽度全部由 flex 换行自动决定——加宽先撑满到 MAX 再加列
+/// （宽度回落），变窄先缩到 MIN 再减列（宽度回升）。
+/// MIN/MAX 间有 200px 余量，保证 n≥2 时按份宽度恒 ≤MAX，无死区。
+pub const CARD_MIN_WIDTH_PX: f32 = 320.0;
+pub const CARD_MAX_WIDTH_PX: f32 = 520.0;
 
 /// 缩略图边长（与 Tauri 版一致）。
 const THUMBNAIL_PX: f32 = 70.0;
@@ -248,13 +255,20 @@ impl PostCardView {
 
 impl Render for PostCardView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut card = v_flex()
-            .gap_2()
-            .p_3()
-            .border_1()
-            .rounded_lg()
-            .child(self.render_header(cx))
-            .child(div().text_sm().child(self.info.post.text.clone()));
+        let mut card = GroupBox::new()
+            .outline()
+            .w(px(CARD_MIN_WIDTH_PX))
+            .flex_auto()
+            .min_w(px(CARD_MIN_WIDTH_PX))
+            .max_w(px(CARD_MAX_WIDTH_PX))
+            .child(
+                v_flex().gap_2().child(self.render_header(cx)).child(
+                    div()
+                        .text_sm()
+                        .line_clamp(3)
+                        .child(self.info.post.text.clone()),
+                ),
+            );
         if let Some(retweeted) = &self.info.post.retweeted_status {
             let name = retweeted
                 .user
