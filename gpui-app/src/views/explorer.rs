@@ -17,11 +17,12 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{PostQuery, SearchTerm};
 
-use super::common::{is_wide, mode_prefix, user_search_input};
+use super::common::is_wide;
 use super::online_backup::lookup_hint;
 use crate::app::{SEARCH_MODES, USER_MODES};
 use crate::backend::{BackendClient, notify_error};
@@ -47,6 +48,8 @@ fn column_count(window: &Window, card_count: usize) -> usize {
 pub struct ExplorerView {
     user_input: Entity<InputState>,
     search_input: Entity<InputState>,
+    user_mode_select: Entity<SelectState<Vec<&'static str>>>,
+    search_mode_select: Entity<SelectState<Vec<&'static str>>>,
     user_mode_idx: usize,
     search_mode_idx: usize,
     date_range: Entity<DatePickerState>,
@@ -57,13 +60,32 @@ pub struct ExplorerView {
     page: u32,
     queried: bool,
     busy: bool,
+    _subs: Vec<Subscription>,
 }
 
 impl ExplorerView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let this = Self {
+        let user_mode_select = cx.new(|cx| {
+            SelectState::new(
+                USER_MODES.to_vec(),
+                Some(IndexPath::default().row(0)),
+                window,
+                cx,
+            )
+        });
+        let search_mode_select = cx.new(|cx| {
+            SelectState::new(
+                SEARCH_MODES.to_vec(),
+                Some(IndexPath::default().row(0)),
+                window,
+                cx,
+            )
+        });
+        let mut this = Self {
             user_input: cx.new(|cx| InputState::new(window, cx).placeholder("输入用户名搜索…")),
             search_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文关键词…")),
+            user_mode_select: user_mode_select.clone(),
+            search_mode_select: search_mode_select.clone(),
             user_mode_idx: 0,
             search_mode_idx: 0,
             date_range: cx.new(|cx| DatePickerState::range(window, cx)),
@@ -74,7 +96,40 @@ impl ExplorerView {
             page: 1,
             queried: false,
             busy: false,
+            _subs: Vec::new(),
         };
+        this._subs.push(cx.subscribe_in(
+            &this.user_mode_select,
+            window,
+            |this: &mut Self,
+             _: &Entity<SelectState<Vec<&'static str>>>,
+             event: &SelectEvent<Vec<&'static str>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(idx) = USER_MODES.iter().position(|s| s == value)
+                {
+                    this.user_mode_idx = idx;
+                    cx.notify();
+                }
+            },
+        ));
+        this._subs.push(cx.subscribe_in(
+            &this.search_mode_select,
+            window,
+            |this: &mut Self,
+             _: &Entity<SelectState<Vec<&'static str>>>,
+             event: &SelectEvent<Vec<&'static str>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(idx) = SEARCH_MODES.iter().position(|s| s == value)
+                {
+                    this.search_mode_idx = idx;
+                    cx.notify();
+                }
+            },
+        ));
         // 进入页面自动展示第 1 页（默认空筛选）。
         let wh = window.window_handle();
         cx.spawn(async move |weak, cx| {
@@ -238,19 +293,18 @@ impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
 
-        let user_field = user_search_input(&self.user_input, self.user_mode_idx, cx, |this, cx| {
-            this.user_mode_idx = (this.user_mode_idx + 1) % USER_MODES.len();
-            cx.notify();
-        });
-        let search_field = Input::new(&self.search_input).prefix(mode_prefix(
-            "search-mode-prefix",
-            SEARCH_MODES[self.search_mode_idx],
-            cx,
-            |this: &mut Self, cx| {
-                this.search_mode_idx = (this.search_mode_idx + 1) % SEARCH_MODES.len();
-                cx.notify();
-            },
-        ));
+        let user_field = Input::new(&self.user_input).pl_0().prefix(
+            div()
+                .w(px(90.))
+                .child(Select::new(&self.user_mode_select).pr_0().appearance(false)),
+        );
+        let search_field = Input::new(&self.search_input).pl_0().prefix(
+            div().w(px(90.)).child(
+                Select::new(&self.search_mode_select)
+                    .pr_0()
+                    .appearance(false),
+            ),
+        );
         let range_field = DatePicker::new(&self.date_range).placeholder("选择日期范围");
 
         let filter_grid = if is_wide(window) {

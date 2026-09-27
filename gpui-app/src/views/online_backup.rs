@@ -13,11 +13,12 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::*;
 use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOptions};
 
-use super::common::{cycle_select, is_wide, user_search_input};
+use super::common::is_wide;
 use crate::app::{BACKUP_TYPES, USER_MODES};
 use crate::backend::{BackendClient, notify_error, notify_success};
 
@@ -37,6 +38,8 @@ pub struct OnlineBackupView {
     uid_input: Entity<InputState>,
     user_pages_input: Entity<InputState>,
     fav_pages_input: Entity<InputState>,
+    user_mode_select: Entity<SelectState<Vec<&'static str>>>,
+    backup_type_select: Entity<SelectState<Vec<&'static str>>>,
     user_mode_idx: usize,
     backup_type_idx: usize,
     /// 输入区下方提示行（用户名 / UID / 匹配状态）。
@@ -52,12 +55,30 @@ pub struct OnlineBackupView {
 impl OnlineBackupView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let uid_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入用户名搜索…"));
+        let user_mode_select = cx.new(|cx| {
+            SelectState::new(
+                USER_MODES.to_vec(),
+                Some(IndexPath::default().row(0)),
+                window,
+                cx,
+            )
+        });
+        let backup_type_select = cx.new(|cx| {
+            SelectState::new(
+                BACKUP_TYPES.to_vec(),
+                Some(IndexPath::default().row(0)),
+                window,
+                cx,
+            )
+        });
         let this = Self {
             uid_input: uid_input.clone(),
             user_pages_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("备份页数，默认 1")),
             fav_pages_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("备份页数，默认 1")),
+            user_mode_select: user_mode_select.clone(),
+            backup_type_select: backup_type_select.clone(),
             user_mode_idx: 0,
             backup_type_idx: 0,
             hint: String::new(),
@@ -77,6 +98,40 @@ impl OnlineBackupView {
         );
         let mut this = this;
         this._subs.push(sub);
+        this._subs.push(cx.subscribe_in(
+            &this.user_mode_select,
+            window,
+            |this: &mut Self,
+             _: &Entity<SelectState<Vec<&'static str>>>,
+             event: &SelectEvent<Vec<&'static str>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(idx) = USER_MODES.iter().position(|s| s == value)
+                {
+                    this.user_mode_idx = idx;
+                    this.hint.clear();
+                    this.lookup_seq += 1;
+                    cx.notify();
+                }
+            },
+        ));
+        this._subs.push(cx.subscribe_in(
+            &this.backup_type_select,
+            window,
+            |this: &mut Self,
+             _: &Entity<SelectState<Vec<&'static str>>>,
+             event: &SelectEvent<Vec<&'static str>>,
+             _,
+             cx| {
+                if let SelectEvent::Confirm(Some(value)) = event
+                    && let Some(idx) = BACKUP_TYPES.iter().position(|s| s == value)
+                {
+                    this.backup_type_idx = idx;
+                    cx.notify();
+                }
+            },
+        ));
         this
     }
 
@@ -158,32 +213,19 @@ impl Render for OnlineBackupView {
         let user_card = GroupBox::new().title("用户备份").child(
             v_flex()
                 .gap_3()
-                .child(user_search_input(
-                    &self.uid_input,
-                    self.user_mode_idx,
-                    cx,
-                    |this: &mut Self, cx| {
-                        this.user_mode_idx = (this.user_mode_idx + 1) % USER_MODES.len();
-                        this.hint.clear();
-                        this.lookup_seq += 1;
-                        cx.notify();
-                    },
-                ))
+                .child(
+                    Input::new(&self.uid_input).pl_0().prefix(
+                        div().w(px(90.)).child(
+                            Select::new(&self.user_mode_select).pr_0().appearance(false),
+                        ),
+                    ),
+                )
                 .child(if self.hint.is_empty() {
                     div().into_any_element()
                 } else {
                     div().text_sm().child(self.hint.clone()).into_any_element()
                 })
-                .child(cycle_select(
-                    "backup-type",
-                    &BACKUP_TYPES,
-                    self.backup_type_idx,
-                    cx,
-                    |this: &mut Self, cx| {
-                        this.backup_type_idx = (this.backup_type_idx + 1) % BACKUP_TYPES.len();
-                        cx.notify();
-                    },
-                ))
+                .child(Select::new(&self.backup_type_select).w_full())
                 .child(Input::new(&self.user_pages_input))
                 .child({
                     let v = view.clone();
