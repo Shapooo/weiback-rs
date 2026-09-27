@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
@@ -210,7 +210,7 @@ fn parse_pages(input: &Entity<InputState>, cx: &App) -> Result<u32, String> {
 impl Render for OnlineBackupView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let user_card = GroupBox::new().title("用户备份").child(
+        let user_card = GroupBox::new().outline().title("用户备份").child(
             v_flex()
                 .gap_3()
                 .child(
@@ -330,7 +330,7 @@ impl Render for OnlineBackupView {
                 }),
         );
 
-        let fav_card = GroupBox::new().title("收藏备份").child(
+        let fav_card = GroupBox::new().outline().title("收藏备份").child(
             v_flex()
                 .gap_3()
                 .child(Input::new(&self.fav_pages_input))

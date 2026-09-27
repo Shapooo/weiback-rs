@@ -7,7 +7,7 @@
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputState, OtpInput, OtpState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
@@ -105,7 +105,13 @@ impl Render for UserView {
         };
         h_flex()
             .justify_center()
-            .child(v_flex().gap_4().w_full().max_w(px(560.)).child(body))
+            .child(
+                GroupBox::new()
+                    .outline()
+                    .w_full()
+                    .max_w(px(560.))
+                    .child(v_flex().gap_4().child(body)),
+            )
             .into_any_element()
     }
 }
@@ -155,7 +161,7 @@ impl UserView {
                                     let _ =
                                         window_handle.update(cx, |_, window, cx| match result {
                                             Ok(()) => {
-                                                let _ = done.update(cx, |v, cx| {
+                                                done.update(cx, |v, cx| {
                                                     v.phase = LoginPhase::Code {
                                                         phone: phone.clone(),
                                                     };
@@ -169,7 +175,7 @@ impl UserView {
                                                 );
                                             }
                                             Err(e) => {
-                                                let _ = done.update(cx, |v, cx| {
+                                                done.update(cx, |v, cx| {
                                                     v.busy = false;
                                                     cx.notify();
                                                 });
@@ -246,7 +252,7 @@ impl UserView {
                                             login_window.update(cx, |_, window, cx| match result {
                                                 Ok(user) => {
                                                     let name = user.screen_name.clone();
-                                                    let _ = done.update(cx, |v, cx| {
+                                                    done.update(cx, |v, cx| {
                                                         v.phase = LoginPhase::LoggedIn { user };
                                                         v.busy = false;
                                                         cx.notify();
@@ -258,7 +264,7 @@ impl UserView {
                                                     );
                                                 }
                                                 Err(e) => {
-                                                    let _ = done.update(cx, |v, cx| {
+                                                    done.update(cx, |v, cx| {
                                                         v.busy = false;
                                                         cx.notify();
                                                     });

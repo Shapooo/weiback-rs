@@ -8,7 +8,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
@@ -90,7 +90,7 @@ impl Render for ManageView {
         };
 
         let retain_view = view.clone();
-        let pics_card = GroupBox::new().title("图片清理（清晰度去重）").child(
+        let pics_card = GroupBox::new().outline().title("图片清理（清晰度去重）").child(
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(
@@ -145,7 +145,7 @@ impl Render for ManageView {
                 }),
         );
 
-        let avatar_card = GroupBox::new().title("头像清理（失效去重）").child(
+        let avatar_card = GroupBox::new().outline().title("头像清理（失效去重）").child(
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(
@@ -177,7 +177,7 @@ impl Render for ManageView {
         );
 
         let deep_view = view.clone();
-        let posts_card = GroupBox::new().title("失效微博清理").child(
+        let posts_card = GroupBox::new().outline().title("失效微博清理").child(
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(
@@ -229,7 +229,7 @@ impl Render for ManageView {
                 }),
         );
 
-        let invalid_pics_card = GroupBox::new().title("失效图片清理").child(
+        let invalid_pics_card = GroupBox::new().outline().title("失效图片清理").child(
             v_flex()
                 .gap_3()
                 .child(div().text_sm().child(

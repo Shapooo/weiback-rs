@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::group_box::GroupBox;
+use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
@@ -418,48 +418,51 @@ impl Render for SettingsView {
         h_flex()
             .justify_center()
             .child(
-                v_flex()
-                    .gap_4()
+                GroupBox::new()
+                    .outline()
                     .w_full()
                     .max_w(px(760.))
                     .child(
-                        GroupBox::new()
-                            .title("基本设置")
-                            .child(v_flex().gap_3().child(switches).child(numbers)),
-                    )
-                    .child(
-                        GroupBox::new().title("高级设置").child(
-                            v_flex()
-                                .gap_3()
-                                .child(div().text_sm().child(
-                                    "修改前确定你知道你在做什么，不当的设置可能会导致程序异常。",
-                                ))
-                                .child(advanced_grid),
-                        ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .justify_end()
+                        v_flex()
+                            .gap_4()
                             .child(
-                                Button::new("reset-config")
-                                    .ghost()
-                                    .label("重置")
-                                    .disabled(busy)
-                                    .on_click(move |_, window, cx: &mut App| {
-                                        cx.update_entity(&reset_view, |v, cx| {
-                                            if let Some(cfg) = v.snapshot.clone() {
-                                                v.apply_config(cfg, window, cx);
-                                            }
-                                        });
-                                    }),
+                                GroupBox::new()
+                                    .title("基本设置")
+                                    .child(v_flex().gap_3().child(switches).child(numbers)),
                             )
                             .child(
-                                Button::new("save-config")
-                                    .primary()
-                                    .label(if busy { "保存中…" } else { "保存" })
-                                    .disabled(busy)
-                                    .on_click(move |_, window, cx: &mut App| {
+                                GroupBox::new().title("高级设置").child(
+                                    v_flex()
+                                        .gap_3()
+                                        .child(div().text_sm().child(
+                                            "修改前确定你知道你在做什么，不当的设置可能会导致程序异常。",
+                                        ))
+                                        .child(advanced_grid),
+                                ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .justify_end()
+                                    .child(
+                                        Button::new("reset-config")
+                                            .ghost()
+                                            .label("重置")
+                                            .disabled(busy)
+                                            .on_click(move |_, window, cx: &mut App| {
+                                                cx.update_entity(&reset_view, |v, cx| {
+                                                    if let Some(cfg) = v.snapshot.clone() {
+                                                        v.apply_config(cfg, window, cx);
+                                                    }
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("save-config")
+                                            .primary()
+                                            .label(if busy { "保存中…" } else { "保存" })
+                                            .disabled(busy)
+                                            .on_click(move |_, window, cx: &mut App| {
                                         let cfg = match cx
                                             .update_entity(&save_view, |v, cx| v.collect_config(cx))
                                         {
@@ -513,6 +516,7 @@ impl Render for SettingsView {
                                     }),
                             ),
                     ),
+                ),
             )
             .into_any_element()
     }
