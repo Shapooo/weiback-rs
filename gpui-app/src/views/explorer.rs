@@ -18,6 +18,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use weiback::core::task::{PostQuery, SearchTerm};
@@ -289,6 +290,44 @@ fn execute_query(
     .detach();
 }
 
+/// 加载骨架屏：模仿卡片结构（头像行 + 两行正文 + 三张缩略图）。
+fn loading_skeleton() -> AnyElement {
+    v_flex()
+        .gap_2()
+        .p_3()
+        .border_1()
+        .rounded_lg()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Skeleton::new().w(px(36.)).h(px(36.)).rounded_full())
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .flex_1()
+                        .child(Skeleton::new().w(px(120.)).h(px(14.)))
+                        .child(Skeleton::new().w(px(200.)).h(px(12.)).secondary()),
+                ),
+        )
+        .child(Skeleton::new().h(px(14.)))
+        .child(Skeleton::new().h(px(14.)).secondary())
+        .child(
+            h_flex()
+                .gap_2()
+                .child(Skeleton::new().w(px(70.)).h(px(70.)).rounded_md())
+                .child(
+                    Skeleton::new()
+                        .w(px(70.))
+                        .h(px(70.))
+                        .rounded_md()
+                        .secondary(),
+                )
+                .child(Skeleton::new().w(px(70.)).h(px(70.)).rounded_md()),
+        )
+        .into_any_element()
+}
+
 impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
@@ -436,10 +475,22 @@ impl Render for ExplorerView {
                     ),
             ),
         );
-        // 结果区：计数行 + 可滚动宫格 + 常显状态/分页行。
-        let header = if !self.queried {
-            "正在加载…".to_string()
-        } else if self.total_items == 0 {
+        // 结果区：加载中为骨架屏；出结果后是计数行 + 可滚动宫格 + 常显状态/分页行。
+        if !self.queried {
+            col = col.child(
+                v_flex()
+                    .gap_3()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .id("explorer-post-loading")
+                    .child(loading_skeleton())
+                    .child(loading_skeleton())
+                    .child(loading_skeleton()),
+            );
+            return col.into_any_element();
+        }
+        let header = if self.total_items == 0 {
             "没有找到符合条件的帖子".to_string()
         } else {
             format!("共 {} 条", self.total_items)
@@ -460,15 +511,11 @@ impl Render for ExplorerView {
             grid = grid.child(column);
         }
         col = col.child(grid.overflow_y_scrollbar().id("explorer-post-columns"));
-        let status = if !self.queried {
-            String::new()
-        } else {
-            format!(
-                "第 {} 页 / 共 {} 页",
-                self.page.min(self.total_pages()),
-                self.total_pages()
-            )
-        };
+        let status = format!(
+            "第 {} 页 / 共 {} 页",
+            self.page.min(self.total_pages()),
+            self.total_pages()
+        );
         let page_view = view.clone();
         let page_window = window.window_handle();
         let current = self.page.min(self.total_pages()) as usize;
