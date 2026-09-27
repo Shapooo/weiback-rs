@@ -18,6 +18,7 @@ use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOpt
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::components::task_monitor::TaskMonitor;
 use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
 use tracing::{error, info, warn};
@@ -35,6 +36,7 @@ const BACKUP_TYPE_VALS: [BackupType; 5] = [
 ];
 
 pub struct OnlineBackupView {
+    monitor: Entity<TaskMonitor>,
     selector: Entity<UserSelector>,
     user_pages_input: Entity<InputState>,
     fav_pages_input: Entity<InputState>,
@@ -47,7 +49,7 @@ pub struct OnlineBackupView {
 }
 
 impl OnlineBackupView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, monitor: Entity<TaskMonitor>) -> Self {
         let backup_type_select = cx.new(|cx| {
             SelectState::new(
                 BACKUP_TYPES.to_vec(),
@@ -57,6 +59,7 @@ impl OnlineBackupView {
             )
         });
         let this = Self {
+            monitor: monitor.clone(),
             selector: cx.new(|cx| UserSelector::new(window, cx)),
             user_pages_input: cx
                 .new(|cx| InputState::new(window, cx).placeholder("备份页数，默认 1")),
@@ -70,6 +73,8 @@ impl OnlineBackupView {
             _subs: Vec::new(),
         };
         let mut this = this;
+        this._subs
+            .push(cx.observe(&monitor, |_, _, cx| cx.notify()));
         this._subs.push(cx.subscribe_in(
             &this.backup_type_select,
             window,
@@ -276,6 +281,8 @@ impl OnlineBackupView {
         let view = cx.entity();
         let v = view.clone();
         let wh = window.window_handle();
+        // 本地忙（乐观）或全局有任务在跑时禁用。
+        let busy = self.busy_user || self.monitor.read(cx).is_busy();
         GroupBox::new()
             .outline()
             .title("用户备份")
@@ -290,8 +297,8 @@ impl OnlineBackupView {
                         Button::new("backup-user")
                             .primary()
                             .w_full()
-                            .label(busy_label(self.busy_user, "开始备份"))
-                            .disabled(self.busy_user)
+                            .label(busy_label(busy, "开始备份"))
+                            .disabled(busy)
                             .on_click(move |_, window, cx: &mut App| {
                                 v.update(cx, |v, cx| v.start_user_backup(wh, window, cx));
                             }),
@@ -307,6 +314,8 @@ impl OnlineBackupView {
         let fav_window = window.window_handle();
         let unfav_view = view.clone();
         let unfav_window = window.window_handle();
+        // 本地忙（乐观）或全局有任务在跑时禁用。
+        let global_busy = self.monitor.read(cx).is_busy();
         GroupBox::new()
             .outline()
             .title("收藏备份")
@@ -318,8 +327,8 @@ impl OnlineBackupView {
                         Button::new("backup-fav")
                             .primary()
                             .w_full()
-                            .label(busy_label(self.busy_fav, "开始备份"))
-                            .disabled(self.busy_fav)
+                            .label(busy_label(self.busy_fav || global_busy, "开始备份"))
+                            .disabled(self.busy_fav || global_busy)
                             .on_click(move |_, window, cx: &mut App| {
                                 fav_view
                                     .update(cx, |v, cx| v.start_fav_backup(fav_window, window, cx));
@@ -328,8 +337,8 @@ impl OnlineBackupView {
                     .child(
                         Button::new("unfav")
                             .w_full()
-                            .label(busy_label(self.busy_unfav, "取消已备份收藏"))
-                            .disabled(self.busy_unfav)
+                            .label(busy_label(self.busy_unfav || global_busy, "取消已备份收藏"))
+                            .disabled(self.busy_unfav || global_busy)
                             .on_click(move |_, _, cx: &mut App| {
                                 unfav_view.update(cx, |v, cx| v.cancel_favorites(unfav_window, cx));
                             }),

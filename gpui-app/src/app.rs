@@ -89,13 +89,14 @@ pub struct WeibackApp {
 impl WeibackApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         debug!("WeibackApp created, route=/online-backup");
+        let monitor = cx.new(|_| TaskMonitor::new());
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
-            monitor: cx.new(|_| TaskMonitor::new()),
-            online_backup: cx.new(|cx| OnlineBackupView::new(window, cx)),
-            explorer: cx.new(|cx| ExplorerView::new(window, cx)),
-            manage: cx.new(|_| ManageView::new()),
+            monitor: monitor.clone(),
+            online_backup: cx.new(|cx| OnlineBackupView::new(window, cx, monitor.clone())),
+            explorer: cx.new(|cx| ExplorerView::new(window, cx, monitor.clone())),
+            manage: cx.new(|cx| ManageView::new(monitor.clone(), cx)),
             user: cx.new(|cx| UserView::new(window, cx)),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
             about: cx.new(|_| AboutView),

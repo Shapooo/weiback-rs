@@ -31,6 +31,7 @@ use weiback::core::task::SearchTerm;
 use super::common::is_wide;
 use crate::backend::notify_error;
 use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
+use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
 
 /// 正文搜索模式下拉。
@@ -53,6 +54,7 @@ fn column_count(window: &Window, card_count: usize) -> usize {
 }
 
 pub struct ExplorerView {
+    monitor: Entity<TaskMonitor>,
     selector: Entity<UserSelector>,
     search_input: Entity<InputState>,
     search_mode_select: Entity<SelectState<Vec<&'static str>>>,
@@ -69,7 +71,7 @@ pub struct ExplorerView {
 }
 
 impl ExplorerView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, monitor: Entity<TaskMonitor>) -> Self {
         let search_mode_select = cx.new(|cx| {
             SelectState::new(
                 SEARCH_MODES.to_vec(),
@@ -79,6 +81,7 @@ impl ExplorerView {
             )
         });
         let mut this = Self {
+            monitor: monitor.clone(),
             selector: cx.new(|cx| UserSelector::new(window, cx)),
             search_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索正文关键词…")),
             search_mode_select: search_mode_select.clone(),
@@ -109,6 +112,8 @@ impl ExplorerView {
                 }
             },
         ));
+        this._subs
+            .push(cx.observe(&monitor, |_, _, cx| cx.notify()));
         // 进入页面自动展示第 1 页（默认空筛选）。
         let wh = window.window_handle();
         cx.spawn(async move |weak, cx| {
@@ -281,7 +286,8 @@ impl ExplorerView {
         let query_view = view.clone();
         let query_window = window.window_handle();
         let clear_view = view.clone();
-        let busy = self.busy;
+        // 本地忙（乐观）或全局有任务在跑时禁用查询。
+        let busy = self.busy || self.monitor.read(cx).is_busy();
         v_flex()
             .gap_3()
             .child(

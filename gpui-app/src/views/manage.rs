@@ -18,6 +18,7 @@ use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, BackendResult, notify_error, notify_success};
+use crate::components::task_monitor::TaskMonitor;
 
 const RETAIN_OPTIONS: [&str; 2] = ["保留最高清晰度（推荐）", "保留最低清晰度（节省空间）"];
 
@@ -31,18 +32,30 @@ enum BusySlot {
 }
 
 pub struct ManageView {
+    monitor: Entity<TaskMonitor>,
     retain_idx: Option<usize>,
     deep_clean: bool,
     busy: Option<BusySlot>,
+    _subs: Vec<Subscription>,
 }
 
 impl ManageView {
-    pub fn new() -> Self {
-        Self {
+    pub fn new(monitor: Entity<TaskMonitor>, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            monitor: monitor.clone(),
             retain_idx: Some(0),
             deep_clean: false,
             busy: None,
-        }
+            _subs: Vec::new(),
+        };
+        this._subs
+            .push(cx.observe(&monitor, |_, _, cx| cx.notify()));
+        this
+    }
+
+    /// 本地忙（乐观）或全局有任务在跑。
+    fn any_busy(&self, cx: &App) -> bool {
+        self.busy.is_some() || self.monitor.read(cx).is_busy()
     }
 
     fn busy_label(&self, slot: BusySlot, normal: &'static str) -> &'static str {
@@ -59,7 +72,7 @@ impl ManageView {
         let retain_view = view.clone();
         let v = view.clone();
         let wh = window.window_handle();
-        let any_busy = self.busy.is_some();
+        let any_busy = self.any_busy(cx);
         let label = self.busy_label(BusySlot::Pics, "开始清理");
         let policy = if self.retain_idx == Some(1) {
             ResolutionPolicy::Lowest
@@ -121,7 +134,7 @@ impl ManageView {
         let view = cx.entity();
         let v = view.clone();
         let wh = window.window_handle();
-        let any_busy = self.busy.is_some();
+        let any_busy = self.any_busy(cx);
         let label = self.busy_label(BusySlot::Avatars, "开始清理失效头像");
         GroupBox::new().outline().title("头像清理（失效去重）").child(
             v_flex()
@@ -160,7 +173,7 @@ impl ManageView {
         let deep_view = view.clone();
         let v = view.clone();
         let wh = window.window_handle();
-        let any_busy = self.busy.is_some();
+        let any_busy = self.any_busy(cx);
         let label = self.busy_label(BusySlot::Posts, "开始清理失效内容");
         let deep = self.deep_clean;
         GroupBox::new().outline().title("失效微博清理").child(
@@ -219,7 +232,7 @@ impl ManageView {
         let view = cx.entity();
         let v = view.clone();
         let wh = window.window_handle();
-        let any_busy = self.busy.is_some();
+        let any_busy = self.any_busy(cx);
         let label = self.busy_label(BusySlot::InvalidPics, "开始清理失效图片");
         GroupBox::new().outline().title("失效图片清理").child(
             v_flex()

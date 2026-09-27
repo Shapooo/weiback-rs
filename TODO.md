@@ -94,12 +94,12 @@
 
 ## 全局基础设施剩余（细化，见阶段 1/4）
 
-- [ ] 任务进度条（对标 `GlobalTaskProgress.tsx`：`BackendEvent::TaskUpdated` 已有推送）
-- [ ] 下载器状态（对标 `MediaDownloaderStatus.tsx`：`DownloaderStatus` 已有推送）
-- [ ] 任务完成/失败全局提示 + 媒体失败常驻提示
-- [ ] 关闭确认对话框（任务/下载中拦截退出）
-- [ ] 更新提示横幅
-- [ ] 图片 LRU 缓存（现每次重拉 blob；`AsyncImage` 无缓存）
+- [x] 任务进度条（`components/task_monitor.rs`：内容区顶部，描述 + `Progress` 条 + p/t，空闲隐藏）
+- [x] 下载器状态（同任务条：下载中 URL（截断）+ 队列数，空闲隐藏）
+- [x] 任务完成/失败全局提示 + 媒体失败常驻提示（`notify_error_sticky`，`autohide(false)`）
+- [x] 全局任务运行时禁用按钮（三页订阅 monitor，`observe` 自动重渲染；本地 busy 保留作乐观状态）
+
+（关闭确认、更新横幅、LRU 见阶段 4；发布三件套见下节）
 
 ## 资源/发布
 
