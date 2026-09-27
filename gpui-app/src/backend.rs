@@ -1,0 +1,535 @@
+//! 后端接入层：Actor 命令通道（方案 C）。
+//!
+//! 设计：
+//! - UI 线程永远不直接碰 `Arc<Core>`，只持有 `BackendClient`（`Global`，`Clone`）。
+//! - 所有后端调用 = 发 `BackendCommand`（带 `oneshot` 回包器）到 tokio 上的 actor 循环。
+//! - 长任务进度 / 非致命错误 / 下载器状态经 `BackendEvent` 通道推回 GPUI 前台 executor，
+//!   在 `Window` 上下文里上屏（`Notification`）。
+//! - 不需要修改 `weiback`：`Core` 本身 `Send + Sync`，Tauri 版已证明可跨线程共享。
+
+use std::sync::Arc;
+
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::{App, Global};
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
+use tracing::{error, info, warn};
+
+use weiback::builder::CoreBuilder;
+use weiback::config::{self, Config};
+use weiback::core::task::CleanupPicturesOptions;
+use weiback::core::{
+    BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions, Core,
+    DeletePostOptions, ExportJobOptions, PaginatedPostInfo, PostQuery, Task, TaskError,
+    TaskEventListener, TaskRequest,
+};
+use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener};
+use weiback::models::User;
+
+/// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
+pub type BackendResult<T> = Result<T, String>;
+
+type Reply<T> = oneshot::Sender<BackendResult<T>>;
+
+fn respond<T>(tx: Reply<T>, r: Result<T, weiback::error::Error>) {
+    let _ = tx.send(r.map_err(|e| e.to_string()));
+}
+
+/// 发往后端 actor 的命令，一一对应 Tauri 版 26 个 command 的业务语义。
+/// 短任务直接回结果；长任务回 `Ok(())` 表示已入队，进度走 [`BackendEvent`]。
+pub enum BackendCommand {
+    GetSmsCode {
+        phone: String,
+        reply: Reply<()>,
+    },
+    Login {
+        code: String,
+        reply: Reply<User>,
+    },
+    LoginState {
+        reply: Reply<Option<User>>,
+    },
+    GetMyUid {
+        reply: Reply<String>,
+    },
+    GetUsernameById {
+        uid: i64,
+        reply: Reply<Option<String>>,
+    },
+    SearchUsers {
+        prefix: String,
+        reply: Reply<Vec<User>>,
+    },
+    QueryPosts {
+        query: PostQuery,
+        reply: Reply<PaginatedPostInfo>,
+    },
+    DeletePost {
+        options: DeletePostOptions,
+        reply: Reply<()>,
+    },
+    RebackupPost {
+        id: i64,
+        reply: Reply<()>,
+    },
+    GetPictureBlob {
+        id: String,
+        reply: Reply<Option<Vec<u8>>>,
+    },
+    GetVideoBlob {
+        url: String,
+        reply: Reply<Option<Vec<u8>>>,
+    },
+    BackupUser {
+        options: BackupUserPostsOptions,
+        reply: Reply<()>,
+    },
+    BackupFavorites {
+        options: BackupFavoritesOptions,
+        reply: Reply<()>,
+    },
+    UnfavoritePosts {
+        reply: Reply<()>,
+    },
+    ExportPosts {
+        options: ExportJobOptions,
+        reply: Reply<()>,
+    },
+    RebackupPosts {
+        query: PostQuery,
+        reply: Reply<()>,
+    },
+    RebackupMissingImages {
+        query: PostQuery,
+        reply: Reply<()>,
+    },
+    CleanupPictures {
+        options: CleanupPicturesOptions,
+        reply: Reply<()>,
+    },
+    CleanupOutdatedAvatars {
+        reply: Reply<()>,
+    },
+    CleanupInvalidPosts {
+        options: CleanupInvalidPostsOptions,
+        reply: Reply<()>,
+    },
+    CleanupInvalidPictures {
+        reply: Reply<()>,
+    },
+    GetConfig {
+        reply: Reply<Config>,
+    },
+    SetConfig {
+        config: Config,
+        reply: Reply<()>,
+    },
+    GetCurrentTask {
+        reply: Reply<Option<Task>>,
+    },
+    DrainTaskErrors {
+        reply: Reply<Vec<TaskError>>,
+    },
+}
+
+/// 后端推向 UI 的事件（对标 Tauri 的 `task-updated` / `task-error` / `downloader-status`）。
+#[derive(Debug, Clone)]
+pub enum BackendEvent {
+    TaskUpdated(Task),
+    TaskError(TaskError),
+    DownloaderStatus(DownloaderStatus),
+}
+
+/// 后端生命周期状态，对应 Tauri 版 `BackendStatus`。
+#[derive(Debug, Clone)]
+pub enum BackendStatus {
+    Uninitialized,
+    Running { warning: Option<String> },
+    Error { message: String },
+}
+
+/// UI 侧持有的后端客户端，可 `Clone` 后 move 进 `cx.spawn`。
+#[derive(Clone)]
+pub struct BackendClient {
+    cmd_tx: UnboundedSender<BackendCommand>,
+}
+
+impl Global for BackendClient {}
+
+impl BackendClient {
+    async fn call<T>(&self, mk: impl FnOnce(Reply<T>) -> BackendCommand) -> BackendResult<T> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(mk(tx))
+            .map_err(|_| "后端已停止".to_string())?;
+        rx.await.map_err(|_| "后端无响应".to_string())?
+    }
+
+    pub async fn get_sms_code(&self, phone: String) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::GetSmsCode { phone, reply })
+            .await
+    }
+    pub async fn login(&self, code: String) -> BackendResult<User> {
+        self.call(|reply| BackendCommand::Login { code, reply })
+            .await
+    }
+    pub async fn login_state(&self) -> BackendResult<Option<User>> {
+        self.call(|reply| BackendCommand::LoginState { reply })
+            .await
+    }
+    pub async fn get_my_uid(&self) -> BackendResult<String> {
+        self.call(|reply| BackendCommand::GetMyUid { reply }).await
+    }
+    pub async fn get_username_by_id(&self, uid: i64) -> BackendResult<Option<String>> {
+        self.call(|reply| BackendCommand::GetUsernameById { uid, reply })
+            .await
+    }
+    pub async fn search_users(&self, prefix: String) -> BackendResult<Vec<User>> {
+        self.call(|reply| BackendCommand::SearchUsers { prefix, reply })
+            .await
+    }
+    pub async fn query_posts(&self, query: PostQuery) -> BackendResult<PaginatedPostInfo> {
+        self.call(|reply| BackendCommand::QueryPosts { query, reply })
+            .await
+    }
+    pub async fn delete_post(&self, options: DeletePostOptions) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::DeletePost { options, reply })
+            .await
+    }
+    pub async fn rebackup_post(&self, id: i64) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::RebackupPost { id, reply })
+            .await
+    }
+    pub async fn get_picture_blob(&self, id: String) -> BackendResult<Option<Vec<u8>>> {
+        self.call(|reply| BackendCommand::GetPictureBlob { id, reply })
+            .await
+    }
+    pub async fn get_video_blob(&self, url: String) -> BackendResult<Option<Vec<u8>>> {
+        self.call(|reply| BackendCommand::GetVideoBlob { url, reply })
+            .await
+    }
+    pub async fn backup_user(&self, options: BackupUserPostsOptions) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::BackupUser { options, reply })
+            .await
+    }
+    pub async fn backup_favorites(&self, options: BackupFavoritesOptions) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::BackupFavorites { options, reply })
+            .await
+    }
+    pub async fn unfavorite_posts(&self) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::UnfavoritePosts { reply })
+            .await
+    }
+    pub async fn export_posts(&self, options: ExportJobOptions) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::ExportPosts { options, reply })
+            .await
+    }
+    pub async fn rebackup_posts(&self, query: PostQuery) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::RebackupPosts { query, reply })
+            .await
+    }
+    pub async fn rebackup_missing_images(&self, query: PostQuery) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::RebackupMissingImages { query, reply })
+            .await
+    }
+    pub async fn cleanup_pictures(&self, options: CleanupPicturesOptions) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::CleanupPictures { options, reply })
+            .await
+    }
+    pub async fn cleanup_outdated_avatars(&self) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::CleanupOutdatedAvatars { reply })
+            .await
+    }
+    pub async fn cleanup_invalid_posts(
+        &self,
+        options: CleanupInvalidPostsOptions,
+    ) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::CleanupInvalidPosts { options, reply })
+            .await
+    }
+    pub async fn cleanup_invalid_pictures(&self) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::CleanupInvalidPictures { reply })
+            .await
+    }
+    pub async fn get_config(&self) -> BackendResult<Config> {
+        self.call(|reply| BackendCommand::GetConfig { reply }).await
+    }
+    pub async fn set_config(&self, config: Config) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::SetConfig { config, reply })
+            .await
+    }
+    pub async fn get_current_task(&self) -> BackendResult<Option<Task>> {
+        self.call(|reply| BackendCommand::GetCurrentTask { reply })
+            .await
+    }
+    pub async fn drain_task_errors(&self) -> BackendResult<Vec<TaskError>> {
+        self.call(|reply| BackendCommand::DrainTaskErrors { reply })
+            .await
+    }
+}
+
+/// 跨 tokio 线程的桥接器，同时实现两个 listener trait，只做通道转发。
+#[derive(Debug, Clone)]
+struct GpuiBridge {
+    tx: UnboundedSender<BackendEvent>,
+}
+
+impl TaskEventListener for GpuiBridge {
+    fn on_task_updated(&self, task: &Task) {
+        let _ = self.tx.send(BackendEvent::TaskUpdated(task.clone()));
+    }
+    fn on_task_error(&self, error: &TaskError) {
+        let _ = self.tx.send(BackendEvent::TaskError(error.clone()));
+    }
+}
+
+impl MediaDownloaderStatusListener for GpuiBridge {
+    fn on_status_updated(&self, status: &DownloaderStatus) {
+        let _ = self.tx.send(BackendEvent::DownloaderStatus(status.clone()));
+    }
+}
+
+static TOKIO_RT: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
+
+/// 常驻 tokio runtime（`Core` 内部大量 `tokio::spawn`，必须有 multi_thread runtime 托底）。
+pub fn tokio_handle() -> tokio::runtime::Handle {
+    TOKIO_RT
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("build tokio runtime for weiback Core")
+        })
+        .handle()
+        .clone()
+}
+
+/// actor 主循环：跑在 tokio 上，独占执行所有 `Core` 调用。
+async fn actor_loop(core: Arc<Core>, mut rx: UnboundedReceiver<BackendCommand>) {
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            BackendCommand::GetSmsCode { phone, reply } => {
+                respond(reply, core.get_sms_code(phone).await)
+            }
+            BackendCommand::Login { code, reply } => respond(reply, core.login(code).await),
+            BackendCommand::LoginState { reply } => respond(reply, core.login_state().await),
+            BackendCommand::GetMyUid { reply } => respond(reply, core.get_my_uid()),
+            BackendCommand::GetUsernameById { uid, reply } => {
+                respond(reply, core.get_username_by_id(uid).await)
+            }
+            BackendCommand::SearchUsers { prefix, reply } => respond(
+                reply,
+                core.search_users_by_screen_name_prefix(&prefix).await,
+            ),
+            BackendCommand::QueryPosts { query, reply } => {
+                respond(reply, core.query_posts(query).await)
+            }
+            BackendCommand::DeletePost { options, reply } => {
+                respond(reply, core.delete_post(options).await)
+            }
+            BackendCommand::RebackupPost { id, reply } => {
+                respond(reply, core.rebackup_post(id).await)
+            }
+            BackendCommand::GetPictureBlob { id, reply } => respond(
+                reply,
+                core.get_picture_blob(&id)
+                    .await
+                    .map(|o| o.map(|b| b.to_vec())),
+            ),
+            BackendCommand::GetVideoBlob { url, reply } => respond(
+                reply,
+                core.get_video_blob(&url)
+                    .await
+                    .map(|o| o.map(|b| b.to_vec())),
+            ),
+            BackendCommand::BackupUser { options, reply } => respond(
+                reply,
+                core.backup_user(TaskRequest::BackupUser(options)).await,
+            ),
+            BackendCommand::BackupFavorites { options, reply } => respond(
+                reply,
+                core.backup_favorites(TaskRequest::BackupFavorites(options))
+                    .await,
+            ),
+            BackendCommand::UnfavoritePosts { reply } => {
+                respond(reply, core.unfavorite_posts().await)
+            }
+            BackendCommand::ExportPosts { options, reply } => {
+                respond(reply, core.export_posts(TaskRequest::Export(options)).await)
+            }
+            BackendCommand::RebackupPosts { query, reply } => respond(
+                reply,
+                core.rebackup_posts(TaskRequest::RebackupPosts(query)).await,
+            ),
+            BackendCommand::RebackupMissingImages { query, reply } => respond(
+                reply,
+                core.rebackup_missing_images(TaskRequest::RebackupMissingImages(query))
+                    .await,
+            ),
+            BackendCommand::CleanupPictures { options, reply } => respond(
+                reply,
+                core.cleanup_pictures(TaskRequest::CleanupPictures(options))
+                    .await,
+            ),
+            BackendCommand::CleanupOutdatedAvatars { reply } => {
+                respond(reply, core.cleanup_outdated_avatars().await)
+            }
+            BackendCommand::CleanupInvalidPosts { options, reply } => respond(
+                reply,
+                core.cleanup_invalid_posts(TaskRequest::CleanupInvalidPosts(options))
+                    .await,
+            ),
+            BackendCommand::CleanupInvalidPictures { reply } => respond(
+                reply,
+                core.cleanup_invalid_pictures(TaskRequest::CleanupInvalidPictures)
+                    .await,
+            ),
+            BackendCommand::GetConfig { reply } => {
+                let r = config::get_config()
+                    .read()
+                    .map(|g| g.clone())
+                    .map_err(from_sync);
+                respond(reply, r)
+            }
+            BackendCommand::SetConfig { config, reply } => {
+                respond(reply, config::save_config(&config))
+            }
+            BackendCommand::GetCurrentTask { reply } => {
+                respond(reply, core.get_current_task().await)
+            }
+            BackendCommand::DrainTaskErrors { reply } => {
+                respond(reply, core.get_and_clear_task_errors())
+            }
+        }
+    }
+    info!("backend actor loop exited");
+}
+
+fn from_sync(e: impl std::fmt::Display) -> weiback::error::Error {
+    // 同步锁/配置错误统一包成 InconsistentTask，避免引入新变体。
+    weiback::error::Error::InconsistentTask(e.to_string())
+}
+
+/// 初始化产物：客户端（已 `set_global`）+ 状态 + 事件接收端（交 `spawn_event_pump`）。
+pub struct BackendInit {
+    pub client: BackendClient,
+    pub status: BackendStatus,
+    pub event_rx: Option<UnboundedReceiver<BackendEvent>>,
+}
+
+/// 初始化后端：配 config -> 建 Core -> 挂 listener -> 起 actor/worker -> 后台会话登录。
+pub fn init_backend(cx: &mut App) -> BackendInit {
+    let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<BackendEvent>();
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BackendCommand>();
+    let bridge = GpuiBridge { tx: event_tx };
+
+    if let Err(e) = config::init() {
+        warn!("config::init failed ({e}), fallback to init_default");
+        config::init_default();
+    }
+
+    let handle = tokio_handle();
+    let _guard = handle.enter();
+    let (core, mut worker) = match CoreBuilder::new().build() {
+        Ok(v) => v,
+        Err(e) => {
+            error!("CoreBuilder::build failed: {e}");
+            let status = BackendStatus::Error {
+                message: e.to_string(),
+            };
+            let client = BackendClient { cmd_tx };
+            cx.set_global(client.clone());
+            return BackendInit {
+                client,
+                status,
+                event_rx: Some(event_rx),
+            };
+        }
+    };
+
+    worker.set_status_listener(Box::new(bridge.clone()));
+    handle.spawn(worker.run());
+
+    if let Err(e) = core.set_task_event_listener(Box::new(bridge)) {
+        error!("set_task_event_listener failed: {e}");
+        let status = BackendStatus::Error {
+            message: e.to_string(),
+        };
+        let client = BackendClient { cmd_tx };
+        cx.set_global(client.clone());
+        return BackendInit {
+            client,
+            status,
+            event_rx: Some(event_rx),
+        };
+    }
+
+    handle.spawn(actor_loop(core.clone(), cmd_rx));
+
+    // 静默恢复会话登录（对标 Tauri `spawn(core.login_with_session())`）。
+    handle.spawn(async move {
+        if let Err(e) = core.login_with_session().await {
+            warn!("login_with_session failed: {e}");
+        }
+    });
+
+    let status = BackendStatus::Running { warning: None };
+    let client = BackendClient { cmd_tx };
+    cx.set_global(client.clone());
+    info!("backend actor initialized");
+    BackendInit {
+        client,
+        status,
+        event_rx: Some(event_rx),
+    }
+}
+
+/// 把事件泵回 UI 线程（GPUI 前台 executor，无需 `Send`），在 `Window` 上下文里处理。
+/// 在 `open_window` 回调里调用一次即可。
+pub fn spawn_event_pump(
+    rx: UnboundedReceiver<BackendEvent>,
+    window: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+) {
+    cx.spawn(async move |async_cx| {
+        let mut rx = rx;
+        while let Some(ev) = rx.recv().await {
+            async_cx.update(|cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    handle_event_in_ui(&ev, window, cx);
+                });
+            });
+        }
+    })
+    .detach();
+}
+
+/// 在 `Window` 上下文里处理单个事件：进度留给各视图写回（正式实现），
+/// 非致命错误直接上屏。
+pub fn handle_event_in_ui(ev: &BackendEvent, window: &mut gpui_kit::Window, cx: &mut App) {
+    match ev {
+        BackendEvent::TaskError(e) => notify_error(window, cx, "媒体下载失败", &e.message),
+        BackendEvent::TaskUpdated(t) => {
+            info!("task updated: {} {}/{}", t.description, t.progress, t.total);
+        }
+        BackendEvent::DownloaderStatus(_) => {}
+    }
+}
+
+/// 错误上屏；需常驻时调用方可 `.autohide(false)`（见 `Notification` API）。
+pub fn notify_error(window: &mut gpui_kit::Window, cx: &mut App, title: &str, message: &str) {
+    window.push_notification(
+        Notification::new()
+            .with_type(NotificationType::Error)
+            .title(title.to_string())
+            .message(message.to_string()),
+        cx,
+    );
+}
+
+/// 成功提示上屏。
+pub fn notify_success(window: &mut gpui_kit::Window, cx: &mut App, message: &str) {
+    window.push_notification(Notification::success(message.to_string()), cx);
+}

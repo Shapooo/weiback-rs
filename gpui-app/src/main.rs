@@ -1,4 +1,5 @@
 mod app;
+mod backend;
 mod components;
 mod views;
 
@@ -20,6 +21,16 @@ fn main() {
         // 必须在任何 gpui-component 功能之前调用。
         gpui_kit::init(cx);
 
+        // 后端 Actor 初始化：失败只记状态，UI 仍可打开（各视图调用时再上屏错误）。
+        let mut init = backend::init_backend(cx);
+        match &init.status {
+            backend::BackendStatus::Running { .. } => tracing::info!("backend running"),
+            backend::BackendStatus::Error { message } => {
+                tracing::error!("backend init failed: {message}")
+            }
+            backend::BackendStatus::Uninitialized => {}
+        }
+
         let window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
@@ -30,6 +41,9 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
+                if let Some(rx) = init.event_rx.take() {
+                    backend::spawn_event_pump(rx, window.window_handle(), cx);
+                }
                 let view = cx.new(|cx| app::WeibackApp::new(window, cx));
                 cx.new(|cx| Root::new(view, window, cx))
             })
