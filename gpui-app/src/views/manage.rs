@@ -1,6 +1,10 @@
-//! 全局数据维护页：4 张清理卡片（警告/提示条 + 单选/复选 + 按钮）。
-//! 宽屏时 2×2 并列，窄屏时单列；按钮均为 stub。
+//! 全局数据维护页：4 张清理卡片，对标 Tauri 版 `DataManage.tsx`。
+//!
+//! 每张卡片提交一个长任务（回 `Ok` 即已入队，进度走全局事件泵），
+//! 成功/失败经 `Notification` 上屏；任一任务进行中时全部按钮禁用
+//! （后端同时只允许 1 个长任务）。
 
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -8,14 +12,27 @@ use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use weiback::core::CleanupInvalidPostsOptions;
+use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 
 use super::common::is_wide;
+use crate::backend::{BackendClient, BackendResult, notify_error, notify_success};
 
 const RETAIN_OPTIONS: [&str; 2] = ["保留最高清晰度（推荐）", "保留最低清晰度（节省空间）"];
+
+/// 哪张卡片的任务在跑；`Some` 即全局忙（后端单任务互斥）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BusySlot {
+    Pics,
+    Avatars,
+    Posts,
+    InvalidPics,
+}
 
 pub struct ManageView {
     retain_idx: Option<usize>,
     deep_clean: bool,
+    busy: Option<BusySlot>,
 }
 
 impl ManageView {
@@ -23,13 +40,54 @@ impl ManageView {
         Self {
             retain_idx: Some(0),
             deep_clean: false,
+            busy: None,
         }
     }
+}
+
+/// 提交一个长任务：置忙 → Actor 执行 → 上屏 → 清忙。
+fn submit_task<Fut>(
+    view: Entity<ManageView>,
+    slot: BusySlot,
+    window_handle: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+    success_msg: &'static str,
+    run: impl FnOnce(BackendClient) -> Fut + Send + 'static,
+) where
+    Fut: Future<Output = BackendResult<()>> + Send + 'static,
+{
+    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+    view.update(cx, |v, cx| {
+        v.busy = Some(slot);
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let result = run(client).await;
+        cx.update(|cx| {
+            let _ = window_handle.update(cx, |_, window, cx| match &result {
+                Ok(()) => notify_success(window, cx, success_msg),
+                Err(e) => notify_error(window, cx, "清理任务启动失败", e),
+            });
+            view.update(cx, |v, cx| {
+                v.busy = None;
+                cx.notify();
+            });
+        });
+    })
+    .detach();
 }
 
 impl Render for ManageView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let any_busy = self.busy.is_some();
+        let label = |slot: BusySlot, normal: &'static str| {
+            if self.busy == Some(slot) {
+                "任务进行中…"
+            } else {
+                normal
+            }
+        };
 
         let retain_view = view.clone();
         let pics_card = GroupBox::new().title("图片清理（清晰度去重）").child(
@@ -53,20 +111,38 @@ impl Render for ManageView {
                         .on_change(move |idx, _, cx| {
                             cx.update_entity(&retain_view, |this, cx| {
                                 this.retain_idx = Some(*idx);
-                                println!("[stub] retain policy -> {}", RETAIN_OPTIONS[*idx]);
                                 cx.notify();
                             });
                         }),
                 )
-                .child(
+                .child({
+                    let v = view.clone();
+                    let wh = window.window_handle();
+                    let policy = if self.retain_idx == Some(1) {
+                        ResolutionPolicy::Lowest
+                    } else {
+                        ResolutionPolicy::Highest
+                    };
                     Button::new("cleanup-pics")
                         .primary()
                         .w_full()
-                        .label("开始清理")
-                        .on_click(|_, _, _| {
-                            println!("[stub] cleanup_pictures()");
-                        }),
-                ),
+                        .label(label(BusySlot::Pics, "开始清理"))
+                        .disabled(any_busy)
+                        .on_click(move |_, _, cx: &mut App| {
+                            submit_task(
+                                v.clone(),
+                                BusySlot::Pics,
+                                wh,
+                                cx,
+                                "图片清理任务已启动",
+                                move |client| async move {
+                                    client
+                                        .cleanup_pictures(CleanupPicturesOptions { policy })
+                                        .await
+                                },
+                            );
+                        })
+                }),
         );
 
         let avatar_card = GroupBox::new().title("头像清理（失效去重）").child(
@@ -79,15 +155,25 @@ impl Render for ManageView {
                     "avatar-info",
                     "仅清理 user 表中已记录的用户的历史头像。",
                 ))
-                .child(
+                .child({
+                    let v = view.clone();
+                    let wh = window.window_handle();
                     Button::new("cleanup-avatars")
                         .primary()
                         .w_full()
-                        .label("开始清理失效头像")
-                        .on_click(|_, _, _| {
-                            println!("[stub] cleanup_outdated_avatars()");
-                        }),
-                ),
+                        .label(label(BusySlot::Avatars, "开始清理失效头像"))
+                        .disabled(any_busy)
+                        .on_click(move |_, _, cx: &mut App| {
+                            submit_task(
+                                v.clone(),
+                                BusySlot::Avatars,
+                                wh,
+                                cx,
+                                "失效头像清理任务已启动",
+                                move |client| async move { client.cleanup_outdated_avatars().await },
+                            );
+                        })
+                }),
         );
 
         let deep_view = view.clone();
@@ -108,7 +194,6 @@ impl Render for ManageView {
                         .on_click(move |checked, _, cx| {
                             cx.update_entity(&deep_view, |this, cx| {
                                 this.deep_clean = *checked;
-                                println!("[stub] deep_clean={checked}");
                                 cx.notify();
                             });
                         }),
@@ -116,15 +201,32 @@ impl Render for ManageView {
                 .child(div().text_sm().child(
                     "当前模式（默认）：仅清理“独立”的失效内容。如果某条失效微博被你保存的其他微博转发了，为了保持转发链条的完整性，将予以保留。",
                 ))
-                .child(
+                .child({
+                    let v = view.clone();
+                    let wh = window.window_handle();
+                    let deep = self.deep_clean;
                     Button::new("cleanup-posts")
                         .primary()
                         .w_full()
-                        .label("开始清理")
-                        .on_click(|_, _, _| {
-                            println!("[stub] cleanup_invalid_posts()");
-                        }),
-                ),
+                        .label(label(BusySlot::Posts, "开始清理失效内容"))
+                        .disabled(any_busy)
+                        .on_click(move |_, _, cx: &mut App| {
+                            submit_task(
+                                v.clone(),
+                                BusySlot::Posts,
+                                wh,
+                                cx,
+                                "失效内容清理任务已启动",
+                                move |client| async move {
+                                    client
+                                        .cleanup_invalid_posts(CleanupInvalidPostsOptions {
+                                            clean_retweeted_invalid: deep,
+                                        })
+                                        .await
+                                },
+                            );
+                        })
+                }),
         );
 
         let invalid_pics_card = GroupBox::new().title("失效图片清理").child(
@@ -137,15 +239,25 @@ impl Render for ManageView {
                     "invalid-pics-warn",
                     "此操作将永久删除失效图片文件及其数据库记录。",
                 ))
-                .child(
+                .child({
+                    let v = view.clone();
+                    let wh = window.window_handle();
                     Button::new("cleanup-invalid-pics")
                         .primary()
                         .w_full()
-                        .label("开始清理失效图片")
-                        .on_click(|_, _, _| {
-                            println!("[stub] cleanup_invalid_pictures()");
-                        }),
-                ),
+                        .label(label(BusySlot::InvalidPics, "开始清理失效图片"))
+                        .disabled(any_busy)
+                        .on_click(move |_, _, cx: &mut App| {
+                            submit_task(
+                                v.clone(),
+                                BusySlot::InvalidPics,
+                                wh,
+                                cx,
+                                "失效图片清理任务已启动",
+                                move |client| async move { client.cleanup_invalid_pictures().await },
+                            );
+                        })
+                }),
         );
 
         if is_wide(window) {
