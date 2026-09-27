@@ -7,6 +7,7 @@ use gpui_kit::*;
 use tracing::debug;
 
 use crate::components::sidebar::render_sidebar;
+use crate::components::task_monitor::TaskMonitor;
 use crate::views::about::AboutView;
 use crate::views::explorer::ExplorerView;
 use crate::views::manage::ManageView;
@@ -76,6 +77,7 @@ impl NavPage {
 pub struct WeibackApp {
     current: NavPage,
     sidebar_collapsed: bool,
+    monitor: Entity<TaskMonitor>,
     online_backup: Entity<OnlineBackupView>,
     explorer: Entity<ExplorerView>,
     manage: Entity<ManageView>,
@@ -90,6 +92,7 @@ impl WeibackApp {
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
+            monitor: cx.new(|_| TaskMonitor::new()),
             online_backup: cx.new(|cx| OnlineBackupView::new(window, cx)),
             explorer: cx.new(|cx| ExplorerView::new(window, cx)),
             manage: cx.new(|_| ManageView::new()),
@@ -113,6 +116,10 @@ impl WeibackApp {
 
     pub fn sidebar_collapsed(&self) -> bool {
         self.sidebar_collapsed
+    }
+
+    pub fn task_monitor(&self) -> Entity<TaskMonitor> {
+        self.monitor.clone()
     }
 }
 
@@ -146,6 +153,7 @@ impl Render for WeibackApp {
                             )
                             .child(div().text_xl().font_bold().child(current.page_title())),
                     )
+                    .child(self.monitor.clone().into_any_element())
                     .child(match current {
                         NavPage::OnlineBackup => self.online_backup.clone().into_any_element(),
                         NavPage::Explorer => self.explorer.clone().into_any_element(),

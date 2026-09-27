@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Entity, Global};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
@@ -20,6 +20,7 @@ use tracing::{error, info, warn};
 use weiback::builder::CoreBuilder;
 use weiback::config::{self, Config};
 use weiback::core::task::CleanupPicturesOptions;
+use weiback::core::task_manager::TaskStatus;
 use weiback::core::{
     BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions, Core,
     DeletePostOptions, ExportJobOptions, PaginatedPostInfo, PostQuery, Task, TaskError,
@@ -27,6 +28,8 @@ use weiback::core::{
 };
 use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener};
 use weiback::models::User;
+
+use crate::components::task_monitor::TaskMonitor;
 
 /// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
 pub type BackendResult<T> = Result<T, String>;
@@ -524,9 +527,10 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
 }
 
 /// 把事件泵回 UI 线程（GPUI 前台 executor，无需 `Send`），在 `Window` 上下文里处理。
-/// 在 `open_window` 回调里调用一次即可。
+/// 在 `open_window` 回调里调用一次即可；`monitor` 负责任务条状态。
 pub fn spawn_event_pump(
     rx: UnboundedReceiver<BackendEvent>,
+    monitor: Entity<TaskMonitor>,
     window: gpui_kit::AnyWindowHandle,
     cx: &mut App,
 ) {
@@ -535,7 +539,7 @@ pub fn spawn_event_pump(
         while let Some(ev) = rx.recv().await {
             async_cx.update(|cx| {
                 let _ = window.update(cx, |_, window, cx| {
-                    handle_event_in_ui(&ev, window, cx);
+                    handle_event_in_ui(&ev, &monitor, window, cx);
                 });
             });
         }
@@ -543,22 +547,56 @@ pub fn spawn_event_pump(
     .detach();
 }
 
-/// 在 `Window` 上下文里处理单个事件：进度留给各视图写回（正式实现），
-/// 非致命错误直接上屏。
-pub fn handle_event_in_ui(ev: &BackendEvent, window: &mut gpui_kit::Window, cx: &mut App) {
+/// 在 `Window` 上下文里处理单个事件：任务条状态写回 monitor，
+/// 终态与非致命错误上屏（失败类常驻，需用户手动关闭）。
+pub fn handle_event_in_ui(
+    ev: &BackendEvent,
+    monitor: &Entity<TaskMonitor>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) {
     match ev {
         BackendEvent::TaskError(e) => {
             error!("task error: {}", e.message);
-            notify_error(window, cx, "媒体下载失败", &e.message)
+            notify_error_sticky(window, cx, "媒体下载失败", &e.message)
         }
         BackendEvent::TaskUpdated(t) => {
             info!("task updated: {} {}/{}", t.description, t.progress, t.total);
+            monitor.update(cx, |m, cx| {
+                m.on_task_updated(t.clone());
+                cx.notify();
+            });
+            match t.status {
+                TaskStatus::Completed => {
+                    info!("task completed: {}", t.description);
+                    notify_success(window, cx, &format!("{} 已完成", t.description));
+                    monitor.update(cx, |m, cx| {
+                        m.clear_task();
+                        cx.notify();
+                    });
+                }
+                TaskStatus::Failed => {
+                    let msg = t.error.clone().unwrap_or_else(|| "未知错误".to_string());
+                    error!("task failed: {}: {msg}", t.description);
+                    notify_error_sticky(window, cx, &format!("{} 失败", t.description), &msg);
+                    monitor.update(cx, |m, cx| {
+                        m.clear_task();
+                        cx.notify();
+                    });
+                }
+                TaskStatus::InProgress => {}
+            }
         }
-        BackendEvent::DownloaderStatus(_) => {}
+        BackendEvent::DownloaderStatus(s) => {
+            monitor.update(cx, |m, cx| {
+                m.on_downloader_status(s.clone());
+                cx.notify();
+            });
+        }
     }
 }
 
-/// 错误上屏；需常驻时调用方可 `.autohide(false)`（见 `Notification` API）。
+/// 错误上屏（自动消失）；需常驻用 [`notify_error_sticky`]。
 pub fn notify_error(window: &mut gpui_kit::Window, cx: &mut App, title: &str, message: &str) {
     window.push_notification(
         Notification::new()
@@ -572,6 +610,23 @@ pub fn notify_error(window: &mut gpui_kit::Window, cx: &mut App, title: &str, me
 /// 成功提示上屏。
 pub fn notify_success(window: &mut gpui_kit::Window, cx: &mut App, message: &str) {
     window.push_notification(Notification::success(message.to_string()), cx);
+}
+
+/// 失败提示常驻上屏（需用户手动关闭，用于任务失败与媒体失败）。
+pub fn notify_error_sticky(
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+    title: &str,
+    message: &str,
+) {
+    window.push_notification(
+        Notification::new()
+            .with_type(NotificationType::Error)
+            .title(title.to_string())
+            .message(message.to_string())
+            .autohide(false),
+        cx,
+    );
 }
 
 /// 一般信息提示上屏。

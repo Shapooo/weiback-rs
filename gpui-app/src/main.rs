@@ -50,10 +50,15 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
-                if let Some(rx) = init.event_rx.take() {
-                    backend::spawn_event_pump(rx, window.window_handle(), cx);
-                }
                 let view = cx.new(|cx| app::WeibackApp::new(window, cx));
+                if let Some(rx) = init.event_rx.take() {
+                    backend::spawn_event_pump(
+                        rx,
+                        view.read(cx).task_monitor(),
+                        window.window_handle(),
+                        cx,
+                    );
+                }
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .expect("failed to open window");
