@@ -2593,6 +2593,7 @@ name = "gpui-app"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "chrono",
  "gpui-kit",
  "gpui-kit-assets",
  "image",

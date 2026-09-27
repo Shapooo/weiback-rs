@@ -18,7 +18,7 @@ use gpui_kit::component::calendar::Date;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::group_box::GroupBox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -68,6 +68,7 @@ pub struct ExplorerView {
     pub(crate) page: u32,
     pub(crate) queried: bool,
     pub(crate) busy: bool,
+    jump_input: Entity<InputState>,
     _subs: Vec<Subscription>,
 }
 
@@ -95,8 +96,22 @@ impl ExplorerView {
             page: 1,
             queried: false,
             busy: false,
+            jump_input: cx.new(|cx| InputState::new(window, cx).placeholder("页码")),
             _subs: Vec::new(),
         };
+        let jump_wh = window.window_handle();
+        this._subs.push(cx.subscribe(
+            &this.jump_input,
+            move |this: &mut Self,
+                  _: Entity<InputState>,
+                  event: &InputEvent,
+                  cx: &mut Context<Self>| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let view = cx.entity();
+                    Self::jump_to_page(&view, jump_wh, cx);
+                }
+            },
+        ));
         this._subs.push(cx.subscribe_in(
             &this.search_mode_select,
             window,
@@ -162,6 +177,26 @@ impl ExplorerView {
             is_favorited: self.fav_only,
             reverse_order: self.reverse_result,
         })
+    }
+
+    /// 跳页：解析输入并夹到有效范围后查询。按钮与回车共用。
+    fn jump_to_page(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        let (raw, total) = {
+            let v = view.read(cx);
+            (
+                v.jump_input.read(cx).value().trim().to_string(),
+                v.total_pages(),
+            )
+        };
+        match raw.parse::<u32>() {
+            Ok(n) => Self::run_query(view, n.clamp(1, total), wh, cx),
+            Err(_) => {
+                warn!("jump to page rejected: {raw:?}");
+                let _ = wh.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "跳页失败", "请输入有效的页码");
+                });
+            }
+        }
     }
 
     /// 删除单卡后刷新当前页（卡片经 `on_deleted` 回调）。
@@ -573,18 +608,31 @@ impl ExplorerView {
         );
         let current = self.page.min(self.total_pages()) as usize;
         let total = self.total_pages() as usize;
+        let jump_view = view.clone();
+        let jump_window = window.window_handle();
         h_flex()
             .gap_3()
             .items_center()
             .justify_between()
             .child(div().text_sm().child(status))
             .child(
-                Pagination::new("explorer-pagination")
-                    .current_page(current)
-                    .total_pages(total)
-                    .on_click(move |page, _, cx: &mut App| {
-                        Self::run_query(&page_view, *page as u32, page_window, cx);
-                    }),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Pagination::new("explorer-pagination")
+                            .current_page(current)
+                            .total_pages(total)
+                            .on_click(move |page, _, cx: &mut App| {
+                                Self::run_query(&page_view, *page as u32, page_window, cx);
+                            }),
+                    )
+                    .child(div().w(px(72.)).child(Input::new(&self.jump_input)))
+                    .child(Button::new("jump-to-page").label("跳页").on_click(
+                        move |_, _, cx: &mut App| {
+                            Self::jump_to_page(&jump_view, jump_window, cx);
+                        },
+                    )),
             )
             .into_any_element()
     }

@@ -24,6 +24,7 @@ tracing-subscriber = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = { workspace = true }
+chrono = { workspace = true }
 
 reqwest = { workspace = true }
 image = { workspace = true }

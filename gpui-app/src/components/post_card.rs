@@ -13,6 +13,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use chrono::Local;
+
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::avatar::Avatar;
@@ -152,14 +154,12 @@ fn gray() -> Hsla {
     rgb(0x888888).into()
 }
 
-/// 短时间展示（MVP：RFC3339 截断，后续按本地时区精修）。
+/// 短时间展示：本地时区 `YYYY-MM-DD HH:MM`（对标 Tauri 版 `toLocaleString`）。
 fn short_time(post: &weiback::models::Post) -> String {
     post.created_at
-        .to_rfc3339()
-        .replace('T', " ")
-        .chars()
-        .take(16)
-        .collect()
+        .with_timezone(&Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
 }
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
