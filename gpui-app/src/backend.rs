@@ -570,3 +570,8 @@ pub fn notify_error(window: &mut gpui_kit::Window, cx: &mut App, title: &str, me
 pub fn notify_success(window: &mut gpui_kit::Window, cx: &mut App, message: &str) {
     window.push_notification(Notification::success(message.to_string()), cx);
 }
+
+/// 一般信息提示上屏。
+pub fn notify_info(window: &mut gpui_kit::Window, cx: &mut App, message: &str) {
+    window.push_notification(Notification::info(message.to_string()), cx);
+}
