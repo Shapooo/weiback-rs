@@ -20,6 +20,7 @@ use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_success};
 use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
+use tracing::{error, info, warn};
 
 /// 备份类型下拉（顺序与 Tauri 版一致）。
 const BACKUP_TYPES: [&str; 5] = ["全部", "原创", "图片", "视频", "文章"];
@@ -118,6 +119,7 @@ impl OnlineBackupView {
         let num_pages = match parse_pages(&self.user_pages_input, cx) {
             Ok(n) => n,
             Err(msg) => {
+                warn!("backup user rejected (pages): {msg}");
                 notify_error(window, cx, "备份页数有误", &msg);
                 return;
             }
@@ -125,6 +127,7 @@ impl OnlineBackupView {
         let uid_opt = match resolved {
             Ok(uid) => uid,
             Err(msg) => {
+                warn!("backup user rejected (user): {msg}");
                 notify_error(window, cx, "备份失败", &msg);
                 return;
             }
@@ -139,6 +142,7 @@ impl OnlineBackupView {
                 None => match client.login_state().await {
                     Ok(Some(user)) => user.id,
                     _ => {
+                        warn!("backup user rejected: not logged in and no user given");
                         cx.update(|cx| {
                             let _ = window_handle.update(cx, |_, window, cx| {
                                 notify_error(
@@ -168,8 +172,14 @@ impl OnlineBackupView {
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => notify_success(window, cx, "用户备份任务已成功启动"),
-                    Err(e) => notify_error(window, cx, "备份失败", e),
+                    Ok(()) => {
+                        info!("backup user enqueued: uid={uid} pages={num_pages}");
+                        notify_success(window, cx, "用户备份任务已成功启动")
+                    }
+                    Err(e) => {
+                        error!("backup user failed to start: {e}");
+                        notify_error(window, cx, "备份失败", e)
+                    }
                 });
             });
             cx.update(|cx| {
@@ -192,6 +202,7 @@ impl OnlineBackupView {
         let num_pages = match parse_pages(&self.fav_pages_input, cx) {
             Ok(n) => n,
             Err(msg) => {
+                warn!("backup favorites rejected (pages): {msg}");
                 notify_error(window, cx, "备份页数有误", &msg);
                 return;
             }
@@ -206,8 +217,14 @@ impl OnlineBackupView {
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => notify_success(window, cx, "收藏备份任务已成功启动"),
-                    Err(e) => notify_error(window, cx, "备份失败", e),
+                    Ok(()) => {
+                        info!("backup favorites enqueued: pages={num_pages}");
+                        notify_success(window, cx, "收藏备份任务已成功启动")
+                    }
+                    Err(e) => {
+                        error!("backup favorites failed to start: {e}");
+                        notify_error(window, cx, "备份失败", e)
+                    }
                 });
             });
             cx.update(|cx| {
@@ -234,8 +251,14 @@ impl OnlineBackupView {
             let result = client.unfavorite_posts().await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => notify_success(window, cx, "开始取消已备份收藏"),
-                    Err(e) => notify_error(window, cx, "取消收藏失败", e),
+                    Ok(()) => {
+                        info!("unfavorite started");
+                        notify_success(window, cx, "开始取消已备份收藏")
+                    }
+                    Err(e) => {
+                        error!("unfavorite failed to start: {e}");
+                        notify_error(window, cx, "取消收藏失败", e)
+                    }
                 });
             });
             cx.update(|cx| {

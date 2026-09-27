@@ -547,7 +547,10 @@ pub fn spawn_event_pump(
 /// 非致命错误直接上屏。
 pub fn handle_event_in_ui(ev: &BackendEvent, window: &mut gpui_kit::Window, cx: &mut App) {
     match ev {
-        BackendEvent::TaskError(e) => notify_error(window, cx, "媒体下载失败", &e.message),
+        BackendEvent::TaskError(e) => {
+            error!("task error: {}", e.message);
+            notify_error(window, cx, "媒体下载失败", &e.message)
+        }
         BackendEvent::TaskUpdated(t) => {
             info!("task updated: {} {}/{}", t.description, t.progress, t.total);
         }

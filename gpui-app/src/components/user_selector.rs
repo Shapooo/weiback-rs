@@ -18,6 +18,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{AppContext as _, *};
+use tracing::debug;
 use weiback::models::User;
 
 use crate::backend::BackendClient;
@@ -87,7 +88,13 @@ impl UserSelector {
                     cx.notify();
                 }
             });
-            let users = client.search_users(text).await.unwrap_or_default();
+            let users = match client.search_users(text).await {
+                Ok(users) => users,
+                Err(e) => {
+                    debug!("user suggest failed: {e}");
+                    Vec::new()
+                }
+            };
             view.update(cx, |v, cx| {
                 if v.lookup_seq == seq {
                     v.loading = false;
@@ -107,6 +114,7 @@ impl UserSelector {
         // `set_value` 不触发 `InputEvent::Change`，不会重走搜索/清空选中。
         self.input
             .update(cx, |s, cx| s.set_value(&user.screen_name, window, cx));
+        debug!("user selected: {} ({})", user.screen_name, user.id);
         self.selected = Some(user);
         self.candidates.clear();
         self.loading = false;

@@ -3,6 +3,7 @@
 //! 纯逻辑，无渲染；通过 `Entity<SettingsView>` 写回。
 
 use gpui_kit::{AppContext as _, *};
+use tracing::error;
 use weiback::models::PictureDefinition;
 
 use super::SettingsView;
@@ -38,6 +39,7 @@ pub(crate) fn spawn_load(
                     let _ = view.update(cx, |v, cx| v.apply_config(cfg, window, cx));
                 }
                 Err(e) => {
+                    error!("load config failed: {e}");
                     let _ = view.update(cx, |v, cx| {
                         v.load_error = Some(e.clone());
                         cx.notify();

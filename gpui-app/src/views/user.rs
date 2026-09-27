@@ -11,6 +11,7 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputState, OtpInput, OtpState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use tracing::{debug, error, info, warn};
 use weiback::models::User;
 
 use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
@@ -68,6 +69,7 @@ impl UserView {
     ) {
         let phone = self.phone_input.read(cx).value().trim().to_string();
         if !is_valid_phone(&phone) {
+            warn!("invalid phone input: {phone:?}");
             notify_error(
                 window,
                 cx,
@@ -91,6 +93,7 @@ impl UserView {
                             v.busy = false;
                             cx.notify();
                         });
+                        info!("sms code sent to {phone}");
                         notify_success(window, cx, &format!("验证码已发送至 {phone}"));
                     }
                     Err(e) => {
@@ -98,6 +101,7 @@ impl UserView {
                             v.busy = false;
                             cx.notify();
                         });
+                        error!("get sms code failed: {e}");
                         notify_error(window, cx, "发送验证码失败", &e);
                     }
                 });
@@ -126,6 +130,7 @@ impl UserView {
                             v.busy = false;
                             cx.notify();
                         });
+                        info!("login succeeded: {name}");
                         notify_success(window, cx, &format!("欢迎回来，{name}"));
                     }
                     Err(e) => {
@@ -133,6 +138,7 @@ impl UserView {
                             v.busy = false;
                             cx.notify();
                         });
+                        error!("login failed: {e}");
                         notify_error(window, cx, "登录失败", &e);
                     }
                 });
@@ -158,6 +164,7 @@ fn spawn_login_state(
         cx.update(|cx| {
             let _ = window_handle.update(cx, |_, window, cx| match result {
                 Ok(Some(user)) => {
+                    debug!("session restored: {} ({})", user.screen_name, user.id);
                     let _ = view.update(cx, |v, cx| {
                         v.phase = LoginPhase::LoggedIn { user };
                         v.busy = false;
@@ -165,6 +172,7 @@ fn spawn_login_state(
                     });
                 }
                 Ok(None) => {
+                    debug!("no session, show phone login");
                     let _ = view.update(cx, |v, cx| {
                         v.phase = LoginPhase::Phone;
                         v.busy = false;
@@ -172,6 +180,7 @@ fn spawn_login_state(
                     });
                 }
                 Err(e) => {
+                    error!("query login state failed: {e}");
                     let _ = view.update(cx, |v, cx| {
                         v.phase = LoginPhase::Phone;
                         v.busy = false;

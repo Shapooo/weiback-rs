@@ -12,6 +12,7 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use tracing::{error, info};
 use weiback::core::CleanupInvalidPostsOptions;
 use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 
@@ -270,6 +271,10 @@ fn submit_task<Fut>(
     });
     cx.spawn(async move |cx| {
         let result = run(client).await;
+        match &result {
+            Ok(()) => info!("cleanup task enqueued: {success_msg}"),
+            Err(e) => error!("cleanup task failed to start: {e}"),
+        }
         cx.update(|cx| {
             let _ = window_handle.update(cx, |_, window, cx| match &result {
                 Ok(()) => notify_success(window, cx, success_msg),

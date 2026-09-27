@@ -212,6 +212,7 @@ impl ExplorerView {
         match view.read(cx).collect_filters(cx) {
             Ok(filters) => execute_query(view.clone(), filters, page, window_handle, cx),
             Err(msg) => {
+                warn!("query rejected: {msg}");
                 let _ = window_handle.update(cx, |_, window, cx| {
                     notify_error(window, cx, "查询失败", &msg);
                 });

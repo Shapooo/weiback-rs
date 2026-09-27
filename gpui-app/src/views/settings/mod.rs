@@ -17,7 +17,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
-use tracing::debug;
+use tracing::{debug, error, info, warn};
 use weiback::config::Config;
 
 use super::common::is_wide;
@@ -147,6 +147,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        debug!("config applied to form");
         self.download_pics = cfg.download_pictures;
         self.static_html = cfg.static_html;
         self.quality_idx = quality_to_idx(cfg.picture_definition);
@@ -205,6 +206,7 @@ impl SettingsView {
         let cfg = match self.collect_config(cx) {
             Ok(cfg) => cfg,
             Err(msg) => {
+                warn!("save config rejected: {msg}");
                 notify_error(window, cx, "设置有误", &msg);
                 return;
             }
@@ -223,6 +225,7 @@ impl SettingsView {
                             v.saving = false;
                             cx.notify();
                         });
+                        info!("config saved");
                         notify_success(window, cx, "设置已保存");
                     }
                     Err(e) => {
@@ -230,6 +233,7 @@ impl SettingsView {
                             v.saving = false;
                             cx.notify();
                         });
+                        error!("save config failed: {e}");
                         notify_error(window, cx, "保存设置失败", &e);
                     }
                 });

@@ -3,6 +3,7 @@
 //! 纯逻辑，无渲染；通过 `Entity<ExplorerView>` 写回，与 `mod.rs` 的渲染分离。
 
 use gpui_kit::{AppContext as _, *};
+use tracing::{debug, error};
 use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::{ExplorerView, POSTS_PER_PAGE};
@@ -39,6 +40,7 @@ pub(crate) fn execute_query(
     let done = view.clone();
     let wh = window_handle;
     cx.spawn(async move |cx| {
+        debug!("query posts: user={:?} page={page}", filters.user_id);
         let query = PostQuery {
             user_id: filters.user_id,
             start_date: filters.start_date,
@@ -56,6 +58,7 @@ pub(crate) fn execute_query(
                     let total_pages =
                         (paged.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32;
                     if page > total_pages && paged.total_items > 0 {
+                        debug!("page {page} out of range, retry at {total_pages}");
                         execute_query(done.clone(), filters.clone(), total_pages, wh, cx);
                         return;
                     }
@@ -79,6 +82,7 @@ pub(crate) fn execute_query(
                         v.busy = false;
                         cx.notify();
                     });
+                    error!("query posts failed: {e}");
                     notify_error(window, cx, "查询失败", &e);
                 }
             });
