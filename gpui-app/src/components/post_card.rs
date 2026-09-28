@@ -248,14 +248,12 @@ impl AsyncImage {
         }
     }
 
-    /// 行内表情：成图则按行内尺寸渲染，否则回退原文（对标 Tauri `Emoji`）。
-    pub(crate) fn render_emoji(&self, fallback: &str, size_px: f32) -> AnyElement {
+    /// 成图返回可渲染图片，否则 `None`（行内表情插件用；
+    /// 加载中 / 失败时调用方回退显示原文）。
+    pub(crate) fn loaded_image(&self) -> Option<Arc<Image>> {
         match &self.state {
-            ImageLoad::Loaded(image) => img(ImageSource::Image(image.clone()))
-                .w(px(size_px))
-                .h(px(size_px))
-                .into_any_element(),
-            _ => div().child(fallback.to_string()).into_any_element(),
+            ImageLoad::Loaded(image) => Some(image.clone()),
+            _ => None,
         }
     }
 
@@ -377,6 +375,24 @@ impl PostCardView {
     /// 卡片正文（读 `info` 克隆，预览弹窗创建展开卡时用）。
     pub(crate) fn post_info(&self) -> PostInfo {
         self.info.clone()
+    }
+
+    /// 表情 `image_id` → 图片 Entity（富文本表情插件渲染时查）。
+    pub(crate) fn emoji_entity(&self, image_id: &str) -> Option<Entity<AsyncImage>> {
+        self.emojis.get(image_id).cloned()
+    }
+
+    /// 内嵌图点击回调（富文本 `inline-pic:` 链接经卡片 Entity 转调；
+    /// 回调为 `Rc` 非 `Send`，不能直接进 `TextView` 的 `'static` handler）。
+    pub(crate) fn fire_on_image(
+        view: &Entity<Self>,
+        image: AttachedImage,
+        wh: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        if let Some(cb) = view.read(cx).on_image.clone() {
+            cb(image, wh, cx);
+        }
     }
 
     /// 重备份按钮逻辑：单帖入队。闭包里只调它。
@@ -671,29 +687,29 @@ impl Render for PostCardView {
         if self.confirm_delete {
             body = body.child(self.render_delete_confirm(window, cx));
         }
-        // 展开模式（预览弹窗）显示全文，否则截断预览。
+        // 展开模式（预览弹窗）显示全文，否则缩略（3 行裁）。
+        let view = cx.entity();
+        let post_id = self.info.post.id as u64;
         let text_el = if self.expanded {
             rich_text::render_full(
+                ("post-full", post_id),
                 &self.info.post.text,
                 &self.info.emoji_map,
                 self.info.post.url_struct.as_ref(),
                 &self.info.inline_map,
-                &self.emojis,
-                self.on_image.clone(),
-                cx,
+                &view,
             )
         } else {
             rich_text::render_preview(
+                ("post-preview", post_id),
                 &self.info.post.text,
                 &self.info.emoji_map,
                 self.info.post.url_struct.as_ref(),
                 &self.info.inline_map,
-                &self.emojis,
-                self.on_image.clone(),
-                cx,
+                &view,
             )
         };
-        body = body.child(div().text_sm().child(text_el));
+        body = body.child(text_el);
         let mut card = GroupBox::new()
             .outline()
             .w_full()
@@ -706,25 +722,24 @@ impl Render for PostCardView {
                 .as_ref()
                 .map(|u| u.screen_name.clone())
                 .unwrap_or_else(|| "未知用户".to_string());
+            let rt_id = retweeted.id as u64;
             let rt_el = if self.expanded {
                 rich_text::render_full(
+                    ("post-rt-full", rt_id),
                     &retweeted.text,
                     &self.info.emoji_map,
                     retweeted.url_struct.as_ref(),
                     &self.info.inline_map,
-                    &self.emojis,
-                    self.on_image.clone(),
-                    cx,
+                    &view,
                 )
             } else {
                 rich_text::render_preview(
+                    ("post-rt-preview", rt_id),
                     &retweeted.text,
                     &self.info.emoji_map,
                     retweeted.url_struct.as_ref(),
                     &self.info.inline_map,
-                    &self.emojis,
-                    self.on_image.clone(),
-                    cx,
+                    &view,
                 )
             };
             card = card.child(

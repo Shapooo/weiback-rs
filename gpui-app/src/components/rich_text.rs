@@ -1,28 +1,34 @@
-//! 富文本分段：文本 / 链接 / @ / 话题 / 表情（对标 Tauri 版 `ProcessedText`）。
+//! 富文本：分词 → Markdown 源码 → `TextView` 行内排版（对标 Tauri 版 `ProcessedText`）。
 //!
 //! [`tokenize`] 为纯函数（正文 + `emoji_map` + `url_struct` + `inline_map`
-//! → [`Segment`]）；渲染为 `flex_wrap` 行内盒：纯文本块自然换行，
-//! 链接/表情为原子盒（对标 Tauri 的 inline-flex），点击走 `cx.open_url`。
-//! 表情成图前/失败时回退原文（对标 Tauri `Emoji`）。
+//! → [`Segment]`）；[`to_markdown`] 把分段拼成 Markdown（纯文本转义，链接/@/
+//! 话题/内嵌图生成链接语法，表情生成自定义图片语法）；渲染交给
+//! `gpui_kit::base::TextView` 做真正的行内排版 + `max_lines` 行裁，不再按字符截断。
+//! 表情图由 [`EmojiPlugin`] 以行内原子对象形式插入（加载中/失败回退原文，
+//! 对标 Tauri `Emoji`）。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::h_flex;
+use gpui_kit::base::{
+    InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
+    TextView, markdown_ast,
+};
 use gpui_kit::*;
 use regex::Regex;
-use tracing::warn;
 use weiback::core::task::AttachedImage;
 use weiback::models::UrlStruct;
 use weiback::utils::{AT_EXPR, EMAIL_EXPR, EMOJI_EXPR, TOPIC_EXPR, URL_EXPR};
 
-use super::post_card::{AsyncImage, OnImage};
+use super::post_card::PostCardView;
 
 /// 行内表情边长（约 1.2em，对标 Tauri 版）。
 pub(crate) const EMOJI_PX: f32 = 18.0;
-/// 卡片预览截断长度（按段原子截断，不断链接/表情中间）。
-const PREVIEW_CHARS: usize = 200;
+/// 表情图基线：顶部到字母基线的距离（18px 图，底部约 4px 落在基线之下，
+/// 与文本下行部对齐；效果待真机确认）。
+const EMOJI_BASELINE_PX: f32 = 14.0;
+/// 卡片预览最大行数（对标 Tauri 版 `maxLines={3}`）。
+const PREVIEW_MAX_LINES: usize = 3;
 
 pub enum Segment {
     Text(String),
@@ -46,18 +52,52 @@ pub enum Segment {
     },
 }
 
-impl Segment {
-    /// 展示字符数（截断计量用）。
-    fn len(&self) -> usize {
-        match self {
-            Segment::Text(t) => t.chars().count(),
-            Segment::Link { label, .. } => label.chars().count(),
-            Segment::InlinePic { .. } => "查看图片".chars().count(),
-            Segment::At { name } => name.chars().count() + 1,
-            Segment::Topic(t) => t.chars().count(),
-            Segment::Emoji { text, .. } => text.chars().count(),
+/// Markdown 转义：ASCII 标点前加反斜杠，使 `#`/`-`/`>` 行首、`*_[]()`
+/// 等全部失去语法含义；CJK 与空白原样保留。
+fn escape_md(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 分段拼成 Markdown 源码：纯文本转义；链接/@/话题/内嵌图生成链接语法
+///（目标用 `<>` 包裹，容纳空格与括号）；表情生成 `![原文](emoji:<id>)`，
+///由 [`EmojiPlugin`] 认领渲染。
+pub fn to_markdown(segments: &[Segment]) -> String {
+    let mut out = String::new();
+    for seg in segments {
+        match seg {
+            Segment::Text(t) => out.push_str(&escape_md(t)),
+            Segment::Link { label, url } => {
+                out.push_str(&format!("[{}](<{}>)", escape_md(label), url));
+            }
+            Segment::InlinePic { pic_id } => {
+                out.push_str(&format!("[查看图片](<inline-pic:{pic_id}>)"));
+            }
+            Segment::At { name } => {
+                out.push_str(&format!(
+                    "[{}](<https://weibo.com/n/{name}>)",
+                    escape_md(&format!("@{name}")),
+                ));
+            }
+            Segment::Topic(t) => {
+                out.push_str(&format!(
+                    "[{}](<https://s.weibo.com/weibo?q={}>)",
+                    escape_md(t),
+                    encode_query(t),
+                ));
+            }
+            Segment::Emoji { image_id, text } => {
+                out.push_str(&format!("![{}](<emoji:{image_id}>)", escape_md(text)));
+            }
         }
     }
+    out
 }
 
 /// 组合正则：与 Tauri 版 `COMBINED_REGEX` 等价，四个分支直接复用
@@ -157,24 +197,6 @@ pub fn tokenize(
     segments
 }
 
-/// 按段原子截断（不断链接/表情中间），超长补 "…"。
-pub fn truncate(mut segments: Vec<Segment>, max_chars: usize) -> Vec<Segment> {
-    let mut used = 0;
-    let mut end = segments.len();
-    for (i, seg) in segments.iter().enumerate() {
-        if used + seg.len() > max_chars {
-            end = i;
-            break;
-        }
-        used += seg.len();
-    }
-    if end < segments.len() {
-        segments.truncate(end);
-        segments.push(Segment::Text("…".to_string()));
-    }
-    segments
-}
-
 /// 话题搜索 URL 编码（最小实现：非 unreserved 按 UTF-8 编 `%XX`）。
 fn encode_query(raw: &str) -> String {
     let mut out = String::new();
@@ -188,103 +210,114 @@ fn encode_query(raw: &str) -> String {
     out
 }
 
-fn link_span(id: impl Into<ElementId>, label: String, url: String, cx: &App) -> AnyElement {
-    div()
-        .id(id)
-        .text_color(cx.theme().link)
-        .underline()
-        .cursor_pointer()
-        .on_click(move |_, _, cx: &mut App| {
-            cx.open_url(&url);
-        })
-        .child(label)
-        .into_any_element()
+/// 行内表情插件：认领 `![原文](emoji:<image_id>)` 图片节点。
+///
+/// 成图时返回固定边长的行内原子对象（显式基线，混排不错位）；
+/// 加载中 / 失败 / 无对应 Entity 时返回 `None`，框架降级显示 alt 原文
+///（对标 Tauri `Emoji` 的文本回退；卡片收到成图通知后重绘即换上图片）。
+struct EmojiPlugin {
+    card: Entity<PostCardView>,
 }
 
-/// 渲染分段为行内盒；`emojis` 为 `image_id → 表情 Entity`（由卡片持有）；
-/// `on_image` 为内嵌图点击（灯箱），缺省时仅记日志。
-pub fn render(
-    segments: &[Segment],
-    emojis: &HashMap<String, Entity<AsyncImage>>,
-    on_image: Option<OnImage>,
-    cx: &App,
-) -> AnyElement {
-    let mut row = h_flex().flex_wrap().items_center();
-    for (i, seg) in segments.iter().enumerate() {
-        let el = match seg {
-            Segment::Text(t) => div().min_w_0().child(t.clone()).into_any_element(),
-            Segment::Link { label, url } => {
-                link_span(("rich-link", i), label.clone(), url.clone(), cx)
-            }
-            Segment::InlinePic { pic_id } => {
-                let pic_id = pic_id.clone();
-                let on_image = on_image.clone();
-                div()
-                    .id(("rich-inline-pic", i))
-                    .text_color(cx.theme().link)
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx: &mut App| match on_image {
-                        Some(ref cb) => cb(
-                            AttachedImage::Normal { id: pic_id.clone() },
-                            window.window_handle(),
-                            cx,
-                        ),
-                        // TODO: 灯箱落地后改为打开原图（当前仅无回调时记日志）。
-                        None => warn!("inline pic viewer (unimplemented)"),
-                    })
-                    .child("查看图片")
-                    .into_any_element()
-            }
-            Segment::At { name } => link_span(
-                ("rich-at", i),
-                format!("@{name}"),
-                format!("https://weibo.com/n/{name}"),
-                cx,
-            ),
-            Segment::Topic(t) => link_span(
-                ("rich-topic", i),
-                t.clone(),
-                format!("https://s.weibo.com/weibo?q={}", encode_query(t)),
-                cx,
-            ),
-            Segment::Emoji { image_id, text } => match emojis.get(image_id) {
-                Some(entity) => entity.read(cx).render_emoji(text, EMOJI_PX),
-                None => div().child(text.clone()).into_any_element(),
-            },
-        };
-        row = row.child(el);
+impl MarkdownPlugin for EmojiPlugin {
+    fn name(&self) -> &str {
+        "emoji"
     }
-    row.into_any_element()
+
+    fn parse(
+        &self,
+        node: &markdown_ast::Node,
+        _: &MarkdownParseContext<'_>,
+    ) -> Option<MarkdownNode> {
+        let markdown_ast::Node::Image(image) = node else {
+            return None;
+        };
+        let image_id = image.url.strip_prefix("emoji:")?.to_string();
+        Some(MarkdownNode::new("emoji", image_id).text(image.alt.clone()))
+    }
+
+    fn render_inline(
+        &self,
+        node: &MarkdownNode,
+        _: &InlineRenderContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<InlineElement> {
+        let image_id = node.data::<String>()?;
+        let entity = self.card.read(cx).emoji_entity(image_id)?;
+        let image = entity.read(cx).loaded_image()?;
+        Some(
+            InlineElement::new(
+                img(ImageSource::Image(image))
+                    .w(px(EMOJI_PX))
+                    .h(px(EMOJI_PX)),
+            )
+            .with_baseline(px(EMOJI_BASELINE_PX)),
+        )
+    }
 }
 
-/// 卡片预览一行调用：分词 → 截断 → 渲染。
+/// Markdown → `TextView`：真正的行内排版 + 可选 `max_lines` 行裁。
+/// 链接点击统一路由：`inline-pic:<id>` 转调卡片的灯箱回调，其余走 `open_url`。
+fn render_text_view(
+    id: impl Into<ElementId>,
+    markdown: String,
+    card: &Entity<PostCardView>,
+    max_lines: Option<usize>,
+) -> AnyElement {
+    let card = card.clone();
+    let mut view = TextView::markdown(id, markdown)
+        .selectable(false)
+        .plugin(EmojiPlugin { card: card.clone() })
+        .on_link_click(move |url, _, window, cx| {
+            if let Some(pic_id) = url.strip_prefix("inline-pic:") {
+                PostCardView::fire_on_image(
+                    &card,
+                    AttachedImage::Normal {
+                        id: pic_id.to_string(),
+                    },
+                    window.window_handle(),
+                    cx,
+                );
+            } else {
+                cx.open_url(url);
+            }
+        });
+    if let Some(n) = max_lines {
+        view = view.max_lines(n);
+    }
+    view.text_sm().into_any_element()
+}
+
+/// 卡片缩略正文：换行压成空格（对标 Tauri 预览）→ 分词 → Markdown →
+/// `TextView`（`max_lines` 行裁，无字符截断，不会只剩省略号）。
 pub fn render_preview(
+    id: impl Into<ElementId>,
     text: &str,
     emoji_map: &HashMap<String, String>,
     url_struct: Option<&UrlStruct>,
     inline_map: &HashMap<String, String>,
-    emojis: &HashMap<String, Entity<AsyncImage>>,
-    on_image: Option<OnImage>,
-    cx: &App,
+    card: &Entity<PostCardView>,
 ) -> AnyElement {
-    let segments = truncate(
-        tokenize(text, emoji_map, url_struct, inline_map),
-        PREVIEW_CHARS,
-    );
-    render(&segments, emojis, on_image, cx)
+    let flat = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let markdown = to_markdown(&tokenize(&flat, emoji_map, url_struct, inline_map));
+    render_text_view(id, markdown, card, Some(PREVIEW_MAX_LINES))
 }
 
-/// 全文一行调用：分词 → 渲染（预览弹窗用，不截断）。
+/// 全文（预览弹窗用，不限行）：`\n` 转硬换行（对标 Tauri `pre-wrap`）
+/// → 分词 → Markdown → `TextView`。
 pub fn render_full(
+    id: impl Into<ElementId>,
     text: &str,
     emoji_map: &HashMap<String, String>,
     url_struct: Option<&UrlStruct>,
     inline_map: &HashMap<String, String>,
-    emojis: &HashMap<String, Entity<AsyncImage>>,
-    on_image: Option<OnImage>,
-    cx: &App,
+    card: &Entity<PostCardView>,
 ) -> AnyElement {
-    let segments = tokenize(text, emoji_map, url_struct, inline_map);
-    render(&segments, emojis, on_image, cx)
+    let normalized = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "  \n");
+    let markdown = to_markdown(&tokenize(&normalized, emoji_map, url_struct, inline_map));
+    render_text_view(id, markdown, card, None)
 }
