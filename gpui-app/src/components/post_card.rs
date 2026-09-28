@@ -10,7 +10,6 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Local;
 
@@ -22,12 +21,12 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
-use image::GenericImageView as _;
 use tracing::{debug, error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 
 use crate::backend::{BackendClient, notify_error, notify_success};
-use crate::components::image_cache::{cached_image, store_image};
+use crate::components::image_cache::CachedImage;
+use crate::components::image_loader::{self, lookup_cached};
 use crate::components::rich_text::{self, EMOJI_PX};
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
@@ -40,48 +39,6 @@ pub const CARD_GRID_GAP_PX: f32 = 12.0;
 const THUMBNAIL_PX: f32 = 70.0;
 /// 头像直径。
 const AVATAR_PX: f32 = 36.0;
-
-static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
-
-/// 后端 blob 字节 -> 可渲染图片（只做魔数嗅探，解码交给框架的图片缓存）。
-fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
-    let sniffed = image::guess_format(&bytes).ok()?;
-    let format = match sniffed {
-        image::ImageFormat::Png => ImageFormat::Png,
-        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
-        image::ImageFormat::Gif => ImageFormat::Gif,
-        image::ImageFormat::WebP => ImageFormat::Webp,
-        image::ImageFormat::Bmp => ImageFormat::Bmp,
-        image::ImageFormat::Tiff => ImageFormat::Tiff,
-        image::ImageFormat::Ico => ImageFormat::Ico,
-        image::ImageFormat::Pnm => ImageFormat::Pnm,
-        _ => return None,
-    };
-    Some(Arc::new(Image {
-        format,
-        bytes,
-        id: IMAGE_ID.fetch_add(1, Ordering::Relaxed),
-    }))
-}
-
-/// 原图字节 ->（可渲染图片，自然尺寸）：灯箱缩放计算用，一次性解码。
-fn decode_image_full(bytes: Vec<u8>) -> Option<(Arc<Image>, (f32, f32))> {
-    let dims = image::load_from_memory(&bytes).ok().map(|d| {
-        let (w, h) = d.dimensions();
-        (w as f32, h as f32)
-    })?;
-    decode_image(bytes).map(|image| (image, dims))
-}
-
-/// 文件头解析自然尺寸（不做全图解码，便宜；单图盒自适应高度与缓存回填用）。
-fn image_dims(bytes: &[u8]) -> Option<(f32, f32)> {
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
-        .map(|(w, h)| (w as f32, h as f32))
-}
 
 pub(crate) fn attached_id(image: &AttachedImage) -> &str {
     match image {
@@ -109,39 +66,32 @@ pub struct AsyncImage {
 }
 
 impl AsyncImage {
-    pub fn new(blob_id: Option<String>, size_px: f32, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        blob_id: Option<String>,
+        size_px: f32,
+        owner: WeakEntity<PostCardView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (state, natural) = match blob_id {
             None => (ImageLoad::Failed, None),
             Some(id) => {
-                if let Some((image, dims)) = cached_image(&id) {
-                    debug!("image cache hit: {id}");
+                if let Some((image, dims)) = lookup_cached(&id) {
                     (ImageLoad::Loaded(image), dims)
-                } else {
-                    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-                    cx.spawn(async move |weak, cx| {
-                        let (state, natural) = match client.get_picture_blob(id.clone()).await {
-                            Ok(Some(bytes)) => {
-                                let dims = image_dims(&bytes);
-                                match decode_image(bytes) {
-                                    Some(image) => {
-                                        store_image(id, image.clone(), dims);
-                                        (ImageLoad::Loaded(image), dims)
-                                    }
-                                    None => (ImageLoad::Failed, None),
-                                }
-                            }
-                            _ => (ImageLoad::Failed, None),
-                        };
-                        cx.update(|cx| {
-                            weak.update(cx, |v, cx| {
-                                v.state = state;
-                                v.natural = natural;
-                                cx.notify();
-                            })
-                            .ok();
-                        });
+                } else if image_loader::subscribe_thumb(
+                    id.clone(),
+                    cx.entity().downgrade(),
+                    owner,
+                ) {
+                    // 首个请求者：起拉取；后到者在中枢挂等待，分发时一并回填。
+                    let client: BackendClient =
+                        cx.read_global(|c: &BackendClient, _| c.clone());
+                    cx.spawn(async move |_, cx| {
+                        let bytes = image_loader::fetch_bytes(&client, &id).await;
+                        cx.update(|cx| image_loader::finish_thumb(id, bytes, cx));
                     })
                     .detach();
+                    (ImageLoad::Loading, None)
+                } else {
                     (ImageLoad::Loading, None)
                 }
             }
@@ -153,9 +103,23 @@ impl AsyncImage {
         }
     }
 
+    /// 中枢回填入口：只写状态不通知，由所属卡片批量刷新（见 `image_loader`）。
+    pub(crate) fn apply_outcome(&mut self, outcome: Option<&CachedImage>) {
+        match outcome {
+            Some((image, dims)) => {
+                self.state = ImageLoad::Loaded(image.clone());
+                self.natural = *dims;
+            }
+            None => {
+                self.state = ImageLoad::Failed;
+                self.natural = None;
+            }
+        }
+    }
+
     /// 原图加载（灯箱用）：同时解码自然尺寸供缩放计算，尺寸回填缓存。
     pub fn new_full(blob_id: String, cx: &mut Context<Self>) -> Self {
-        if let Some((image, dims)) = cached_image(&blob_id) {
+        if let Some((image, dims)) = lookup_cached(&blob_id) {
             debug!("image cache hit (full): {blob_id}");
             // 缓存里已有图：缺尺寸才解码一次并回填。
             let natural = match dims {
@@ -163,11 +127,16 @@ impl AsyncImage {
                 None => {
                     let d = image.bytes.as_slice();
                     let d = image::load_from_memory(d).ok().map(|img| {
+                        use image::GenericImageView as _;
                         let (w, h) = img.dimensions();
                         (w as f32, h as f32)
                     });
                     if let Some(d) = d {
-                        store_image(blob_id, image.clone(), Some(d));
+                        crate::components::image_cache::store_image(
+                            blob_id,
+                            image.clone(),
+                            Some(d),
+                        );
                     }
                     d
                 }
@@ -178,28 +147,14 @@ impl AsyncImage {
                 natural,
             };
         }
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        cx.spawn(async move |weak, cx| {
-            let (state, natural) = match client.get_picture_blob(blob_id.clone()).await {
-                Ok(Some(bytes)) => match decode_image_full(bytes) {
-                    Some((image, dims)) => {
-                        store_image(blob_id, image.clone(), Some(dims));
-                        (ImageLoad::Loaded(image), Some(dims))
-                    }
-                    None => (ImageLoad::Failed, None),
-                },
-                _ => (ImageLoad::Failed, None),
-            };
-            cx.update(|cx| {
-                weak.update(cx, |v, cx| {
-                    v.state = state;
-                    v.natural = natural;
-                    cx.notify();
-                })
-                .ok();
-            });
-        })
-        .detach();
+        if image_loader::subscribe_full(blob_id.clone(), cx.entity().downgrade()) {
+            let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+            cx.spawn(async move |_, cx| {
+                let bytes = image_loader::fetch_bytes(&client, &blob_id).await;
+                cx.update(|cx| image_loader::finish_full(blob_id, bytes, cx));
+            })
+            .detach();
+        }
         Self {
             state: ImageLoad::Loading,
             size_px: 0.0,
@@ -311,6 +266,8 @@ pub struct PostCardView {
     /// 展开模式：全文 + 全部图片（预览弹窗用）；收起为截断预览。
     expanded: bool,
     confirm_delete: bool,
+    /// 图片批量刷新门闩（`image_loader` 的尾缘合并用，见 `set_paint_scheduled`）。
+    paint_scheduled: bool,
     on_deleted: Option<OnDeleted>,
     on_image: Option<OnImage>,
     on_preview: Option<OnPreview>,
@@ -323,13 +280,17 @@ impl PostCardView {
         cx: &mut Context<Self>,
         on_deleted: Option<OnDeleted>,
     ) -> Self {
-        let avatar = cx.new(|cx| AsyncImage::new(info.avatar_id.clone(), AVATAR_PX, cx));
+        // 子图完成后经中枢回填、由本卡批量刷新，需要把自己传给子图。
+        let owner = cx.entity().downgrade();
+        let avatar =
+            cx.new(|cx| AsyncImage::new(info.avatar_id.clone(), AVATAR_PX, owner.clone(), cx));
         let images = info
             .standalone_pics
             .iter()
             .map(|image| {
                 let id = attached_id(image).to_string();
-                let entity = cx.new(|cx| AsyncImage::new(Some(id), THUMBNAIL_PX, cx));
+                let entity =
+                    cx.new(|cx| AsyncImage::new(Some(id), THUMBNAIL_PX, owner.clone(), cx));
                 (image.clone(), entity)
             })
             .collect();
@@ -339,7 +300,8 @@ impl PostCardView {
         let emojis = emoji_ids
             .into_iter()
             .map(|id| {
-                let entity = cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, cx));
+                let entity =
+                    cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, owner.clone(), cx));
                 (id.clone(), entity)
             })
             .collect();
@@ -351,10 +313,17 @@ impl PostCardView {
             max_images,
             expanded: false,
             confirm_delete: false,
+            paint_scheduled: false,
             on_deleted,
             on_image: None,
             on_preview: None,
         }
+    }
+
+    /// 图片批量刷新的门闩（`image_loader::dispatch` 在 `&mut App` 上下文调用）：
+    /// 置 `true` 表示已有尾缘定时器在途，避免同卡重复排队。
+    pub(crate) fn set_paint_scheduled(&mut self, scheduled: bool) {
+        self.paint_scheduled = scheduled;
     }
 
     /// 切换展开模式（预览弹窗创建后调用，首绘前无需 notify 也可）。

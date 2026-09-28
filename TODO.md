@@ -83,6 +83,49 @@
 - [ ] 关闭确认对话框（暂缓：gpui-pre 无窗口关闭 veto API，点 X 直接关进程，做不了 Tauri 版 `onCloseRequested` 拦截；待框架支持）、更新提示横幅（暂缓：等检查更新恢复，有数据源再做）
 - [ ] GPUI release CI、中文字体打包验证、暗色/亮色全量适配（发布前集中做）
 
+### 阶段 5：内容浏览图片性能优化（进行中）
+
+> 背景：打开浏览页瞬间 CPU 占满、风扇起飞。已定位：`post_card.rs` 的
+> `decode_image()` 只是魔数嗅探（便宜），贵的是下游——全分辨率原图
+> （10MB 级）直传 `img()` 后的全图解码 + 缩放 + GPU 纹理上传，且开页瞬间
+> 12 卡 × 3 图 + 头像/表情形成 thundering herd（`PostCardView::new` 即建
+> 全部 `AsyncImage`），回填续体跑在 UI 线程，每图一次 `notify()` 反复重排版。
+> Tauri 无此问题是因为 Chromium 接管：后台线程 SIMD 解码、可按显示尺寸解码、
+> `background-size: cover` 走 GPU 合成、按 `blob:` URL 缓存解码结果，主线程不碰像素。
+> 顺序：先验证定量，再止血，最后重构管线；每步独立可合入。
+
+- [x] 0. 验证定量（已测 2026-09-28，临时埋点 `TEMP-PERF` 仍在，止血/重构合入前删除）
+  - 有图 4 页：MISS/LOADED 139，HIT 38；流量 p1 26.9MB/37 张、p2 36.8MB/23 张、
+    p3 64.7MB/32 张、p4 127MB/47 张（合计 255MB，≥1MB 共 54 张，最大单张 17.4MB）
+  - `dims_ms/decode_ms` 全 ≈0ms（嗅探便宜，贵在下游框架全解码 + 缩放 + 上传）
+  - 开页瞬间 inflight 峰值 47，全 `ThreadId(1)`；actor 串行致 `blob_ms` 15ms→1064ms 线性排队
+  - 对照 `WEIBACK_NO_IMAGES=1` 翻 5 页零图片请求；LRU 对二进同页/灯箱复用有效（38 HIT）
+- [x] 1. 止血（不改架构，降峰值）
+  - 同 `blob_id` 在途请求去重（`components/image_loader.rs` 中枢：首个请求者拉取，
+    后到者挂等待分发；已合入）
+  - `get_picture_blob` 并发限流（暂缓，见下）
+  - 耗时 CPU 活（`image_dims` / 全解码）搬出 UI 线程（`spawn_blocking`，注意 `AsyncApp: !Send`，往 tokio 方向泵）
+  - 同一 blob 复用稳定 `Image` 标识（现每次 `IMAGE_ID.fetch_add`，框架纹理缓存失配），命中缓存不再重解重传
+  - 合并 `notify()`（按卡 60ms 尾缘批量刷新；灯箱单图仍直接通知；已合入）
+  - 暂缓 1b 的理由（2026-09-28 已核实）：`get_picture_blob`（`weiback/src/storage/picture_storage.rs:42`）
+    = 1 次索引 DB 查路径 + `tokio::fs::read` 全文件，DB 开销确实小，大头是 MB 级文件读被 actor
+    单队列串行（即实测 `blob_ms` 15ms→1064ms 爬坡的来源）。但 SQLite 默认池未配 WAL，
+    并发读与备份写并发时有 `SQLITE_BUSY` 风险面；且 await 本就不占 UI 线程，
+    1b 只降“首图延迟”不降 CPU。阶段 2 + 去重落地后若冷启动首图仍慢再议。
+- [ ] 2. 缩略图管线（主修复，对标浏览器“按显示尺寸解码”）
+  - 列表只解/只传显示尺寸：70px 方块、单图限高 300、头像 36px，在后台解码一次并 downscale 后缓存；`new_full`（灯箱）才按需拉原图
+  - 缩略图与原图分预算缓存（小图 LRU 常驻，大图另设上限、灯箱关闭可丢纹理 `cx.drop_image`）
+  - 验收：开页不再出现 10MB 级 `Arc<Image>.bytes` 进 `img()`；二进同页零后端请求、零解码
+- [ ] 3. 加载体验收尾（可选，看 1+2 之后是否还必要）
+  - 可视区懒加载 + 滚出取消（翻页重建卡片时不再全量预拉）
+  - 骨架占位尺寸与成图一致，避免解码完成时的布局跳动
+- [ ] 4. 磁盘缩略图持久化（后端，后续阶段，本阶段不做）
+  - 动机：阶段 2 的 thumbnail 仍需每启动一次全量 JPEG 解码一次（`image` crate 必须先全解码才能 downscale）；
+    常看的图每次打开软件都重复付这笔 CPU。持久化后冷启动也只需解 KB 级小图。
+  - 方案（后端做，前端只读）：入库时（或首读时）生成 70px/36px 两档缩略图，存法二选一——
+    单独表 `thumbnails(blob_id, size, bytes)` 或 `pictures/` 下并存文件；`get_picture_blob` 加参数按需取原图/缩略图。
+  - 本阶段不动后端：前端阶段 2 只做内存 LRU（进程内有效），磁盘持久化等后端排期。
+
 ## 全局基础设施剩余（细化，见阶段 1/4）
 
 - [x] 任务进度条（`components/task_monitor.rs`：内容区顶部，描述 + `Progress` 条 + p/t，空闲隐藏）
