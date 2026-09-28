@@ -77,6 +77,8 @@ impl NavPage {
 pub struct WeibackApp {
     current: NavPage,
     sidebar_collapsed: bool,
+    /// 主窗口句柄：导航切换等无 `Window` 上下文处经它回前景（如用户页重查的通知）。
+    window_handle: AnyWindowHandle,
     monitor: Entity<TaskMonitor>,
     online_backup: Entity<OnlineBackupView>,
     explorer: Entity<ExplorerView>,
@@ -93,6 +95,7 @@ impl WeibackApp {
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
+            window_handle: window.window_handle(),
             monitor: monitor.clone(),
             online_backup: cx.new(|cx| OnlineBackupView::new(window, cx, monitor.clone())),
             explorer: cx.new(|cx| ExplorerView::new(window, cx, monitor.clone())),
@@ -107,6 +110,13 @@ impl WeibackApp {
         if self.current != page {
             self.current = page;
             debug!("navigate to {} ({})", page.title(), page.route());
+            if page == NavPage::User {
+                // GPUI 视图常驻内存，切换显示不会重建：进用户页主动重查，
+                // 对标 Tauri 版 `User.tsx` 进页 `checkLoginState`。
+                // 设置页不重载，避免丢弃用户未保存的编辑。
+                let handle = self.window_handle;
+                self.user.update(cx, |v, cx| v.refresh(handle, cx));
+            }
             cx.notify();
         }
     }

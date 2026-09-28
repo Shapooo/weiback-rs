@@ -1,6 +1,8 @@
 //! 用户账号管理页：三段式（手机号 → 验证码 → 已登录），对标 Tauri 版 `User.tsx`。
 //!
 //! - 打开即经 `BackendClient::login_state` 恢复登录态；
+//! - 切回本页时经 `refresh` 重查（对标 Tauri 版进页 `checkLoginState`；
+//!   GPUI 视图常驻内存，由 `WeibackApp::navigate` 触发）；
 //! - 未登录显示手机号输入 + 获取验证码（`1\d{10}` 校验）；
 //! - 验证码阶段显示 6 格 OTP + 登录；
 //! - 已登录显示 UID/用户名 + 退出登录（仅清前端，与 Tauri 一致，后端无 logout 接口）。
@@ -50,6 +52,20 @@ impl UserView {
     fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
         self.busy = busy;
         cx.notify();
+    }
+
+    /// 切回本页时重查登录态（由 `WeibackApp::navigate` 调用）。
+    /// 与 Tauri 版进页 `checkLoginState` 一致：回到查询态再按结果落到三段式。
+    pub(crate) fn refresh(
+        &mut self,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        self.phase = LoginPhase::Checking;
+        self.busy = false;
+        cx.notify();
+        debug!("user page entered, re-checking login state");
+        spawn_login_state(cx.entity().downgrade(), window_handle, cx);
     }
 
     fn back_to_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
