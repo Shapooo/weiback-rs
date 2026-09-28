@@ -2,7 +2,8 @@
 //!
 //! 覆盖：头像（先查 LRU 缓存，未命中异步加载，失败回退用户名首字母）、用户名、时间 + id、
 //! 富文本正文（链接/@/话题/表情行内图，见 `rich_text`）、转发框、
-//! 缩略图行（异步加载 + LIVE/播放角标 + `+N`）。
+//! 图片行（单图大展示高度自适应/上限截中间，多图等比方块 + LIVE/播放角标 + `+N`；
+//! 绘制溢出由定尺寸父盒 `overflow_hidden` 收敛，卡片高度跟随内容）。
 //! 操作：重备份 / 原文外链 / 删除（内联二次确认：取消/浅层/深层，
 //! 对标 Tauri 版删除对话框）；删除成功经 `on_deleted` 回调刷新列表。
 
@@ -74,6 +75,16 @@ fn decode_image_full(bytes: Vec<u8>) -> Option<(Arc<Image>, (f32, f32))> {
     decode_image(bytes).map(|image| (image, dims))
 }
 
+/// 文件头解析自然尺寸（不做全图解码，便宜；单图盒自适应高度与缓存回填用）。
+fn image_dims(bytes: &[u8]) -> Option<(f32, f32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .map(|(w, h)| (w as f32, h as f32))
+}
+
 pub(crate) fn attached_id(image: &AttachedImage) -> &str {
     match image {
         AttachedImage::LivePhoto { id, .. }
@@ -95,49 +106,52 @@ enum ImageLoad {
 pub struct AsyncImage {
     state: ImageLoad,
     size_px: f32,
-    /// 原图自然尺寸（仅灯箱全量加载时解码，缩放计算用）。
+    /// 原图自然尺寸（缩略图经文件头解析，灯箱经全量解码；单图盒自适应与缩放计算用）。
     natural: Option<(f32, f32)>,
 }
 
 impl AsyncImage {
     pub fn new(blob_id: Option<String>, size_px: f32, cx: &mut Context<Self>) -> Self {
-        let state = match blob_id {
-            None => ImageLoad::Failed,
+        let (state, natural) = match blob_id {
+            None => (ImageLoad::Failed, None),
             Some(id) => {
-                if let Some((image, _)) = cached_image(&id) {
+                if let Some((image, dims)) = cached_image(&id) {
                     debug!("image cache hit: {id}");
-                    ImageLoad::Loaded(image)
+                    (ImageLoad::Loaded(image), dims)
                 } else {
                     let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
                     cx.spawn(async move |weak, cx| {
-                        let loaded = match client.get_picture_blob(id.clone()).await {
-                            Ok(Some(bytes)) => decode_image(bytes),
-                            _ => None,
-                        };
-                        let loaded = match loaded {
-                            Some(image) => {
-                                store_image(id, image.clone(), None);
-                                ImageLoad::Loaded(image)
+                        let (state, natural) = match client.get_picture_blob(id.clone()).await {
+                            Ok(Some(bytes)) => {
+                                let dims = image_dims(&bytes);
+                                match decode_image(bytes) {
+                                    Some(image) => {
+                                        store_image(id, image.clone(), dims);
+                                        (ImageLoad::Loaded(image), dims)
+                                    }
+                                    None => (ImageLoad::Failed, None),
+                                }
                             }
-                            None => ImageLoad::Failed,
+                            _ => (ImageLoad::Failed, None),
                         };
                         cx.update(|cx| {
                             weak.update(cx, |v, cx| {
-                                v.state = loaded;
+                                v.state = state;
+                                v.natural = natural;
                                 cx.notify();
                             })
                             .ok();
                         });
                     })
                     .detach();
-                    ImageLoad::Loading
+                    (ImageLoad::Loading, None)
                 }
             }
         };
         Self {
             state,
             size_px,
-            natural: None,
+            natural,
         }
     }
 
@@ -236,12 +250,17 @@ impl AsyncImage {
         }
     }
 
-    /// 单图展示：宽占满列、高固定，超高/超宽只取中间一段。
+    /// 单图展示：宽占满列、高跟随内容（上限截中间）。
     ///
     /// `img` 只定高、宽按原比例推导，居中后双向溢出由父盒裁掉；
-    /// 正常比例小图完整居中显示（两侧/上下留灰底）。
+    /// 小图按自然高度 1:1 显示（盒子同步收窄，不留大片灰底），
+    /// 超高/超宽只取中间一段。
     fn render_single(&self) -> AnyElement {
-        let h = px(SINGLE_IMAGE_H_PX);
+        // 自然高度未知（加载中/失败）时先按上限占位，成图后按实际调整。
+        let h = px(self
+            .natural
+            .map(|(_, h)| h.min(SINGLE_IMAGE_H_PX))
+            .unwrap_or(SINGLE_IMAGE_H_PX));
         match &self.state {
             ImageLoad::Loaded(image) => div()
                 .w_full()
