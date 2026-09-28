@@ -10,6 +10,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::popover::Popover;
@@ -213,9 +214,14 @@ impl ManageView {
             dialog
                 .title("重复图片清理")
                 .child(
-                    v_flex().gap_2().child(div().text_sm().child(
-                        "同一张微博图片存在多种清晰度时，只保留其中一个，删除多余文件及数据库记录。此操作不可逆。",
-                    )),
+                    v_flex().gap_2()
+                        .child(div().text_sm().child(
+                            "同一张微博图片存在多种清晰度时，只保留其中一个，删除多余文件及数据库记录。",
+                        ))
+                        .child(Alert::warning(
+                            "pics-warn",
+                            "此操作不可逆，请在执行前确认备份重要数据。",
+                        )),
                 )
                 .footer(Self::confirm_footer("pics-cancel", vec![
                     Self::confirm_button(
@@ -270,9 +276,17 @@ impl ManageView {
             dialog
                 .title("失效头像清理")
                 .child(
-                    div()
-                        .text_sm()
-                        .child("确定清理所有已失效的历史头像文件吗？"),
+                    v_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .child("确定清理所有已失效的历史头像文件吗？"),
+                        )
+                        .child(Alert::info(
+                            "avatar-info",
+                            "仅清理 user 表中已记录的用户的历史头像。",
+                        )),
                 )
                 .footer(Self::confirm_footer(
                     "avatars-cancel",
@@ -308,7 +322,11 @@ impl ManageView {
                 .child(
                     v_flex().gap_2()
                         .child(div().text_sm().child(
-                            "标准模式仅清理“独立”的失效内容（被其他已存微博转发的会保留）；深度模式连带清理。永久删除及其关联媒体。",
+                            "标准模式仅清理“独立”的失效内容（被其他已存微博转发的会保留）；深度模式连带清理。",
+                        ))
+                        .child(Alert::warning(
+                            "posts-warn",
+                            "此操作将永久删除失效微博及其关联媒体。",
                         )),
                 )
                 .footer(Self::confirm_footer("posts-cancel", vec![
@@ -364,9 +382,13 @@ impl ManageView {
             dialog
                 .title("失效图片清理")
                 .child(
-                    div()
-                        .text_sm()
-                        .child("确定永久删除失效图片文件及其数据库记录吗？"),
+                    v_flex()
+                        .gap_2()
+                        .child(div().text_sm().child("确定清理失效图片吗？"))
+                        .child(Alert::warning(
+                            "invalid-pics-warn",
+                            "此操作将永久删除失效图片文件及其数据库记录。",
+                        )),
                 )
                 .footer(Self::confirm_footer(
                     "invalid-pics-cancel",
