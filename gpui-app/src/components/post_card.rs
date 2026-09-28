@@ -82,14 +82,10 @@ impl AsyncImage {
             Some(id) => {
                 if let Some((image, dims)) = lookup_thumb(&id) {
                     (ImageLoad::Loaded(image), dims)
-                } else if image_loader::subscribe_thumb(
-                    id.clone(),
-                    cx.entity().downgrade(),
-                    owner,
-                ) {
+                } else if image_loader::subscribe_thumb(id.clone(), cx.entity().downgrade(), owner)
+                {
                     // 首个请求者：起拉取；后到者在中枢挂等待，分发时一并回填。
-                    let client: BackendClient =
-                        cx.read_global(|c: &BackendClient, _| c.clone());
+                    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
                     cx.spawn(async move |_, cx| {
                         let out = image_loader::load_thumb(&client, &id, edge).await;
                         cx.update(|cx| image_loader::finish_thumb(id, out, cx));
@@ -299,8 +295,8 @@ impl PostCardView {
             .into_iter()
             .map(|id| {
                 // 表情本就 KB 级：免 downscale，直接透传。
-                let entity =
-                    cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, None, owner.clone(), cx));
+                let entity = cx
+                    .new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, None, owner.clone(), cx));
                 (id.clone(), entity)
             })
             .collect();
@@ -748,9 +744,14 @@ impl Render for PostCardView {
                 )
             };
             card = card.child(
-                GroupBox::new()
-                    .title(format!("@{name}"))
-                    .child(div().text_sm().child(rt_el)),
+                // 内层被转帖用 fill 底 GroupBox，与外层 outline 区分层级；
+                // 作者名放在框内第一行（不用 GroupBox title，避免挂在边框上）。
+                GroupBox::new().fill().child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().font_bold().child(format!("@{name}")))
+                        .child(div().text_sm().child(rt_el)),
+                ),
             );
         }
         if !self.images.is_empty() {
