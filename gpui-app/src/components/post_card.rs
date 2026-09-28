@@ -21,12 +21,14 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
-use tracing::{debug, error, info};
+use tracing::{error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 
 use crate::backend::{BackendClient, notify_error, notify_success};
 use crate::components::image_cache::CachedImage;
-use crate::components::image_loader::{self, lookup_cached};
+use crate::components::image_loader::{
+    self, THUMB_EDGE_AVATAR, THUMB_EDGE_CONTENT, lookup_full, lookup_thumb,
+};
 use crate::components::rich_text::{self, EMOJI_PX};
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
@@ -66,16 +68,19 @@ pub struct AsyncImage {
 }
 
 impl AsyncImage {
+    /// 缩略图加载：`edge` 为显示尺寸 2x 的 downscale 目标（hidpi），`None` 表示免
+    /// downscale 直接透传（表情本就 KB 级）。去重与批量刷新见 `image_loader`。
     pub fn new(
         blob_id: Option<String>,
         size_px: f32,
+        edge: Option<u32>,
         owner: WeakEntity<PostCardView>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (state, natural) = match blob_id {
             None => (ImageLoad::Failed, None),
             Some(id) => {
-                if let Some((image, dims)) = lookup_cached(&id) {
+                if let Some((image, dims)) = lookup_thumb(&id) {
                     (ImageLoad::Loaded(image), dims)
                 } else if image_loader::subscribe_thumb(
                     id.clone(),
@@ -86,8 +91,8 @@ impl AsyncImage {
                     let client: BackendClient =
                         cx.read_global(|c: &BackendClient, _| c.clone());
                     cx.spawn(async move |_, cx| {
-                        let bytes = image_loader::fetch_bytes(&client, &id).await;
-                        cx.update(|cx| image_loader::finish_thumb(id, bytes, cx));
+                        let out = image_loader::load_thumb(&client, &id, edge).await;
+                        cx.update(|cx| image_loader::finish_thumb(id, out, cx));
                     })
                     .detach();
                     (ImageLoad::Loading, None)
@@ -117,34 +122,13 @@ impl AsyncImage {
         }
     }
 
-    /// 原图加载（灯箱用）：同时解码自然尺寸供缩放计算，尺寸回填缓存。
+    /// 原图加载（灯箱用）：只解析文件头尺寸，全量解码留给框架资产线程（单次、后台）。
     pub fn new_full(blob_id: String, cx: &mut Context<Self>) -> Self {
-        if let Some((image, dims)) = lookup_cached(&blob_id) {
-            debug!("image cache hit (full): {blob_id}");
-            // 缓存里已有图：缺尺寸才解码一次并回填。
-            let natural = match dims {
-                Some(d) => Some(d),
-                None => {
-                    let d = image.bytes.as_slice();
-                    let d = image::load_from_memory(d).ok().map(|img| {
-                        use image::GenericImageView as _;
-                        let (w, h) = img.dimensions();
-                        (w as f32, h as f32)
-                    });
-                    if let Some(d) = d {
-                        crate::components::image_cache::store_image(
-                            blob_id,
-                            image.clone(),
-                            Some(d),
-                        );
-                    }
-                    d
-                }
-            };
+        if let Some((image, dims)) = lookup_full(&blob_id) {
             return Self {
                 state: ImageLoad::Loaded(image),
                 size_px: 0.0,
-                natural,
+                natural: dims,
             };
         }
         if image_loader::subscribe_full(blob_id.clone(), cx.entity().downgrade()) {
@@ -282,15 +266,29 @@ impl PostCardView {
     ) -> Self {
         // 子图完成后经中枢回填、由本卡批量刷新，需要把自己传给子图。
         let owner = cx.entity().downgrade();
-        let avatar =
-            cx.new(|cx| AsyncImage::new(info.avatar_id.clone(), AVATAR_PX, owner.clone(), cx));
+        let avatar = cx.new(|cx| {
+            AsyncImage::new(
+                info.avatar_id.clone(),
+                AVATAR_PX,
+                Some(THUMB_EDGE_AVATAR),
+                owner.clone(),
+                cx,
+            )
+        });
         let images = info
             .standalone_pics
             .iter()
             .map(|image| {
                 let id = attached_id(image).to_string();
-                let entity =
-                    cx.new(|cx| AsyncImage::new(Some(id), THUMBNAIL_PX, owner.clone(), cx));
+                let entity = cx.new(|cx| {
+                    AsyncImage::new(
+                        Some(id),
+                        THUMBNAIL_PX,
+                        Some(THUMB_EDGE_CONTENT),
+                        owner.clone(),
+                        cx,
+                    )
+                });
                 (image.clone(), entity)
             })
             .collect();
@@ -300,8 +298,9 @@ impl PostCardView {
         let emojis = emoji_ids
             .into_iter()
             .map(|id| {
+                // 表情本就 KB 级：免 downscale，直接透传。
                 let entity =
-                    cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, owner.clone(), cx));
+                    cx.new(|cx| AsyncImage::new(Some(id.clone()), EMOJI_PX, None, owner.clone(), cx));
                 (id.clone(), entity)
             })
             .collect();

@@ -317,6 +317,10 @@ impl ExplorerView {
     /// 关闭灯箱并把焦点还给预览（预览若还在；图片点击与 ESC/背景关闭共用）。
     fn close_lightbox(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
         let preview_focus = view.read(cx).preview_focus.clone();
+        // 先丢纹理再清状态：原图 RGBA 常驻即泄漏（框架资产缓存无淘汰）。
+        if let Some(lb) = view.read(cx).lightbox.clone() {
+            lb.update(cx, |l, cx| l.evict_cached_image(cx));
+        }
         view.update(cx, |v, cx| {
             v.lightbox = None;
             v.lightbox_focus = None;

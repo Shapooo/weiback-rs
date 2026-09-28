@@ -52,6 +52,15 @@ impl LightboxView {
         self.on_close = Some(cb);
     }
 
+    /// 丢弃框架侧纹理：资产缓存无淘汰，原图 RGBA（可达上百 MB）常驻即泄漏；
+    /// LRU 里的小字节还在，重开灯箱只是再解一次（后台线程）。
+    pub(crate) fn evict_cached_image(&self, cx: &mut App) {
+        if let Some(image) = self.image.read(cx).loaded_image() {
+            debug!("lightbox evict texture: bytes={}", image.bytes.len());
+            ImageSource::Image(image).remove_asset(cx);
+        }
+    }
+
     fn zoom(&mut self, delta_y: f32, cx: &mut Context<Self>) {
         let factor = if delta_y < 0.0 { 1.1 } else { 1.0 / 1.1 };
         self.scale = (self.scale * factor).clamp(1.0, 10.0);

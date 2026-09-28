@@ -1,63 +1,42 @@
-//! 图片加载中枢：1a 在途去重 + 1c 合并通知（阶段 5）。
+//! 图片加载中枢（阶段 5）。
 //!
-//! - 同一 `(blob_id, kind)` 的并发请求只发一次后端 fetch，结果分发给所有等待者
-//!   （同头像跨卡、同表情跨卡是最常见的重复；开页瞬间几十并发是风扇放大器之一）。
-//! - 完成回填只写状态、不逐个 `notify`；按所属卡片去重后由卡片做 60ms 尾缘批量
-//!   刷新，消灭散落在不同帧里的上百次全页重排版。无所属者（灯箱单图）仍直接通知。
+//! - 1a 在途去重：同一 `(blob_id, kind)` 的并发请求只发一次后端 fetch，结果分发给
+//!   所有等待者（同头像跨卡、同表情跨卡是最常见的重复；开页瞬间几十并发是放大器之一）。
+//! - 1c 合并通知：完成回填只写状态、不逐个 `notify`；按所属卡片去重后由卡片做 60ms
+//!   尾缘批量刷新。无所属者（灯箱单图）仍直接通知。
+//! - 阶段 2 缩略图管线：列表只解/只传显示尺寸。后台线程全解码一次并 downscale
+//!   （内容 140px / 头像 72px，均为显示尺寸 2x，盖住 hidpi），重编码为 KB 级小字节
+//!   再交给框架；动图（GIF/WebP）与表情原样透传（小且框架负责动画）。
+//!   注意全量 JPEG 解码本身省不掉（`image` 必须先全解才能缩小），赢的是下游：
+//!   框架解码/上传/显存全按 KB 级走，且计算发生在 blocking 池而非 UI 线程。
+//!   免缩略图的冷启动重复解码靠后端磁盘持久化消除（TODO 阶段 5-4，本阶段不动后端）。
+//!
 //! - 只跑在 GPUI 前台执行器上（`Mutex` 仅作 `Sync` 容器，与 `image_cache` 同理）。
-//! - [`BackendClient`] 的 `get_picture_blob` await 不占 UI 线程（挂起即让出），
-//!   真正的 UI 线程 CPU 在框架解码/上传与排版，不在这里。
+//! - [`BackendClient`] 的 `get_picture_blob` await 不占 UI 线程（挂起即让出）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::*;
+use image::{ImageDecoder as _, ImageEncoder as _};
 use tracing::debug;
 
-use crate::backend::BackendClient;
-use crate::components::image_cache::{CachedImage, cached_image, store_image};
+use crate::backend::{BackendClient, tokio_handle};
+use crate::components::image_cache::{
+    CachedImage, cached_full, cached_thumb, store_full, store_thumb,
+};
 use crate::components::post_card::{AsyncImage, PostCardView};
 
 /// 批量刷新的尾缘窗口：散落在串行 fetch 各完成点（~10ms 间隔）的回填合并为一次重排。
 const BATCH_DELAY: Duration = Duration::from_millis(60);
+/// 缩略图边长：显示尺寸 2x（内容 70px / 头像 36px，盖住 hidpi，仍是 KB 级）。
+pub(crate) const THUMB_EDGE_CONTENT: u32 = 140;
+pub(crate) const THUMB_EDGE_AVATAR: u32 = 72;
+/// JPEG 重编码质量：照片主体，KB 级与观感的折中。
+const THUMB_JPEG_QUALITY: u8 = 85;
 
-static IMAGE_ID: AtomicU64 = AtomicU64::new(1);
-
-/// 后端 blob 字节 -> 可渲染图片（只做魔数嗅探，解码交给框架的图片缓存）。
-/// 阶段 2 会在这里接入后台 downscale；届时本函数只保留直通（动图/表情）路径。
-fn decode_image(bytes: Vec<u8>) -> Option<Arc<Image>> {
-    let sniffed = image::guess_format(&bytes).ok()?;
-    let format = match sniffed {
-        image::ImageFormat::Png => ImageFormat::Png,
-        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
-        image::ImageFormat::Gif => ImageFormat::Gif,
-        image::ImageFormat::WebP => ImageFormat::Webp,
-        image::ImageFormat::Bmp => ImageFormat::Bmp,
-        image::ImageFormat::Tiff => ImageFormat::Tiff,
-        image::ImageFormat::Ico => ImageFormat::Ico,
-        image::ImageFormat::Pnm => ImageFormat::Pnm,
-        _ => return None,
-    };
-    Some(Arc::new(Image {
-        format,
-        bytes,
-        id: IMAGE_ID.fetch_add(1, Ordering::Relaxed),
-    }))
-}
-
-/// 文件头解析自然尺寸（不做全图解码，便宜；缩略图回填与灯箱缩放计算用）。
-fn image_dims(bytes: &[u8]) -> Option<(f32, f32)> {
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
-        .map(|(w, h)| (w as f32, h as f32))
-}
-
-/// 去重键：缩略图与原图是两套字节产物（阶段 2 起彻底分开），不能混用等待者。
+/// 去重键：缩略图与原图是两套字节产物，不能混用等待者。
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Key {
     id: String,
@@ -97,15 +76,21 @@ fn subscribe(id: String, full: bool, waiter: Waiter) -> bool {
 }
 
 /// 首个请求者调用：登记缩略图等待。返回 `true` 时调用方须 `spawn` 起拉取。
+/// 同一 blob 只存一份缩略图（头像/内容混用同一 id 时先到先得，均为显示尺寸 2x 量级，
+/// 视觉无差；`edge` 只影响本次拉取的 downscale 目标，见 `load_thumb`）。
 pub(crate) fn subscribe_thumb(
     id: String,
     image: WeakEntity<AsyncImage>,
     owner: WeakEntity<PostCardView>,
 ) -> bool {
-    subscribe(id, false, Waiter {
-        image,
-        owner: Some(owner),
-    })
+    subscribe(
+        id,
+        false,
+        Waiter {
+            image,
+            owner: Some(owner),
+        },
+    )
 }
 
 /// 首个请求者调用：登记原图（灯箱）等待。返回 `true` 时调用方须 `spawn` 起拉取。
@@ -118,12 +103,130 @@ pub(crate) async fn fetch_bytes(client: &BackendClient, id: &str) -> Option<Vec<
     client.get_picture_blob(id.to_string()).await.ok().flatten()
 }
 
-/// 回填分发：在前台执行器上写缓存、写各等待者状态、按卡批量通知。
+/// 文件头解析自然尺寸（不做全图解码，便宜；透传路径与灯箱用）。
+fn image_dims(bytes: &[u8]) -> Option<(f32, f32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+        .map(|(w, h)| (w as f32, h as f32))
+}
+
+fn kit_format(sniffed: image::ImageFormat) -> Option<ImageFormat> {
+    match sniffed {
+        image::ImageFormat::Png => Some(ImageFormat::Png),
+        image::ImageFormat::Jpeg => Some(ImageFormat::Jpeg),
+        image::ImageFormat::Gif => Some(ImageFormat::Gif),
+        image::ImageFormat::WebP => Some(ImageFormat::Webp),
+        image::ImageFormat::Bmp => Some(ImageFormat::Bmp),
+        image::ImageFormat::Tiff => Some(ImageFormat::Tiff),
+        image::ImageFormat::Ico => Some(ImageFormat::Ico),
+        image::ImageFormat::Pnm => Some(ImageFormat::Pnm),
+        _ => None,
+    }
+}
+
+/// 内容哈希作框架图片 `id`：同一字节永远同一 `id`，跨缓存淘汰重进也不再让
+/// 框架纹理缓存失配（此前每次 `fetch_add` 新 id，同图重解即多一份常驻纹理，
+/// 而框架资产缓存无淘汰——只增不减）。
+fn content_id(bytes: &[u8]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// 后台 downscale 产物：KB 级小字节 + 原图自然尺寸（卡片用不上，灯箱/占位备用）。
+pub(crate) struct ThumbOut {
+    bytes: Vec<u8>,
+    format: ImageFormat,
+    full_dims: Option<(f32, f32)>,
+}
+
+/// 后台线程跑：全解码一次（含 EXIF 朝向校正，对齐框架解码行为）→ 缩到 `edge` 内
+/// → 重编码。调用方保证只在真需要缩小时进这里（小图/动图已在前台透传）。
+fn make_thumb(bytes: Vec<u8>, edge: u32) -> Option<ThumbOut> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let sniffed = reader.format()?;
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().ok();
+    let mut img = image::DynamicImage::from_decoder(decoder).ok()?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let full_dims = Some((img.width() as f32, img.height() as f32));
+    let small = img.thumbnail(edge, edge);
+    let (w, h) = (small.width(), small.height());
+    // 有透明通道的进 PNG，其余 JPEG（照片主体）。
+    let to_png = matches!(sniffed, image::ImageFormat::Png) || small.color().has_alpha();
+    let (format, bytes) = if to_png {
+        let mut buf = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut buf)
+            .write_image(small.as_bytes(), w, h, small.color().into())
+            .ok()?;
+        (ImageFormat::Png, buf)
+    } else {
+        let mut buf = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, THUMB_JPEG_QUALITY)
+            .encode_image(&small)
+            .ok()?;
+        (ImageFormat::Jpeg, buf)
+    };
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(ThumbOut {
+        bytes,
+        format,
+        full_dims,
+    })
+}
+
+/// 缩略图拉取全流程（调用方在 `cx.spawn` 延续里调）：fetch → 按需后台 downscale。
+/// 动图（GIF/WebP）、免缩略图（`edge` 为空）、已够小的图直接透传原字节。
+pub(crate) async fn load_thumb(
+    client: &BackendClient,
+    id: &str,
+    edge: Option<u32>,
+) -> Option<ThumbOut> {
+    let bytes = fetch_bytes(client, id).await?;
+    let sniffed = image::guess_format(&bytes).ok()?;
+    let passthrough_kind =
+        edge.is_none() || matches!(sniffed, image::ImageFormat::Gif | image::ImageFormat::WebP);
+    if passthrough_kind {
+        let dims = image_dims(&bytes);
+        return kit_format(sniffed).map(|format| ThumbOut {
+            bytes,
+            format,
+            full_dims: dims,
+        });
+    }
+    let edge = edge.unwrap_or(u32::MAX);
+    // 文件头尺寸已够小：免重编码透传（省一次 JPEG 编解码）。
+    if let Some((w, h)) = image_dims(&bytes)
+        && w <= edge as f32
+        && h <= edge as f32
+    {
+        return kit_format(sniffed).map(|format| ThumbOut {
+            bytes,
+            format,
+            full_dims: Some((w, h)),
+        });
+    }
+    debug!("thumb downscale: id={id} bytes={} edge={edge}", bytes.len());
+    tokio_handle()
+        .spawn_blocking(move || make_thumb(bytes, edge))
+        .await
+        .ok()?
+}
+
+/// 回填分发：在前台执行器上写各等待者状态、按卡批量通知。
 /// 目标 entity 已销毁（翻页）则跳过——天然取消晚到的回填。
 fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
-    if let Some((image, dims)) = &outcome {
-        store_image(id.to_string(), image.clone(), *dims);
-    }
     let waiters = inflight()
         .lock()
         .ok()
@@ -137,12 +240,7 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
     if waiters.is_empty() {
         return;
     }
-    let bytes = outcome.as_ref().map(|(img, _)| img.bytes.len());
-    debug!(
-        "image ready: id={id} full={full} bytes={bytes:?} waiters={}",
-        waiters.len()
-    );
-    let mut owners: HashSet<EntityId> = HashSet::new();
+    debug!("image ready: id={id} full={full} waiters={}", waiters.len());
     let mut owner_weaks: HashMap<EntityId, WeakEntity<PostCardView>> = HashMap::new();
     for w in waiters {
         let applied = w
@@ -154,9 +252,7 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
         match w.owner {
             Some(owner) => {
                 if let Some(entity) = owner.upgrade() {
-                    let eid = entity.entity_id();
-                    owners.insert(eid);
-                    owner_weaks.entry(eid).or_insert(owner);
+                    owner_weaks.entry(entity.entity_id()).or_insert(owner);
                 }
             }
             // 灯箱单图：一次完成一次通知，无需批量。
@@ -168,10 +264,7 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
         }
     }
     // 同一卡片的多个完成合并为一次尾缘刷新。
-    for eid in owners {
-        let Some(owner) = owner_weaks.remove(&eid) else {
-            continue;
-        };
+    for (eid, owner) in owner_weaks {
         if owner
             .update(cx, |card, _| card.set_paint_scheduled(true))
             .is_err()
@@ -194,10 +287,16 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
 }
 
 /// 缩略图拉取完成后的回填入口（调用方在 `cx.spawn` 延续里调）。
-pub(crate) fn finish_thumb(id: String, bytes: Option<Vec<u8>>, cx: &mut App) {
-    let outcome = bytes.and_then(|b| {
-        let dims = image_dims(&b);
-        decode_image(b).map(|image| (image, dims))
+pub(crate) fn finish_thumb(id: String, out: Option<ThumbOut>, cx: &mut App) {
+    let outcome = out.map(|o| {
+        let dims = o.full_dims;
+        let image = Arc::new(Image {
+            format: o.format,
+            id: content_id(&o.bytes),
+            bytes: o.bytes,
+        });
+        store_thumb(id.clone(), image.clone(), dims);
+        (image, dims)
     });
     if outcome.is_none() {
         debug!("thumb failed: id={id}");
@@ -205,15 +304,19 @@ pub(crate) fn finish_thumb(id: String, bytes: Option<Vec<u8>>, cx: &mut App) {
     dispatch(&id, false, outcome, cx);
 }
 
-/// 原图（灯箱）拉取完成后的回填入口。尺寸经全量解码一次拿到并回填缓存。
+/// 原图（灯箱）拉取完成后的回填入口：只做文件头尺寸解析，全量解码留给框架
+/// 的资产线程（单次、后台），避免双重全解码。
 pub(crate) fn finish_full(id: String, bytes: Option<Vec<u8>>, cx: &mut App) {
     let outcome = bytes.and_then(|b| {
-        let dims = image::load_from_memory(&b).ok().map(|d| {
-            use image::GenericImageView as _;
-            let (w, h) = d.dimensions();
-            (w as f32, h as f32)
+        let sniffed = image::guess_format(&b).ok()?;
+        let dims = image_dims(&b);
+        let image = Arc::new(Image {
+            format: kit_format(sniffed)?,
+            id: content_id(&b),
+            bytes: b,
         });
-        decode_image(b).map(|image| (image, dims))
+        store_full(id.clone(), image.clone(), dims);
+        Some((image, dims))
     });
     if outcome.is_none() {
         debug!("full image failed: id={id}");
@@ -221,11 +324,20 @@ pub(crate) fn finish_full(id: String, bytes: Option<Vec<u8>>, cx: &mut App) {
     dispatch(&id, true, outcome, cx);
 }
 
-/// 首查缓存（命中即复用同一 `Arc`，框架侧纹理缓存随之命中）。
-pub(crate) fn lookup_cached(id: &str) -> Option<CachedImage> {
-    let hit = cached_image(id);
+/// 首查缩略图缓存（命中即复用同一 `Arc`，框架侧纹理缓存随之命中）。
+pub(crate) fn lookup_thumb(id: &str) -> Option<CachedImage> {
+    let hit = cached_thumb(id);
     if hit.is_some() {
-        debug!("image cache hit: {id}");
+        debug!("thumb cache hit: {id}");
+    }
+    hit
+}
+
+/// 首查原图缓存（灯箱用）。
+pub(crate) fn lookup_full(id: &str) -> Option<CachedImage> {
+    let hit = cached_full(id);
+    if hit.is_some() {
+        debug!("full image cache hit: {id}");
     }
     hit
 }
