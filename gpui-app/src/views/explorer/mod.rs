@@ -37,7 +37,9 @@ use weiback::core::task::{AttachedImage, ExportJobOptions, ExportOutputConfig, S
 use super::common::is_wide;
 use crate::backend::{BackendClient, BackendResult, notify_error, notify_info, notify_success};
 use crate::components::lightbox::LightboxView;
-use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, PostCardView};
+use crate::components::post_card::{
+    CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, CardCallbacks, PostCardView,
+};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
 
@@ -262,24 +264,26 @@ impl ExplorerView {
         let img_view = view.clone();
         let focus = cx.focus_handle();
         let preview = cx.new(|cx| {
-            let mut card = PostCardView::new(
+            PostCardView::assembled(
                 info,
                 usize::MAX,
+                true,
+                CardCallbacks {
+                    on_deleted: Some(Rc::new(move |_c, wh, cx| {
+                        del_view.update(cx, |v, cx| {
+                            v.preview = None;
+                            v.preview_focus = None;
+                            cx.notify();
+                        });
+                        ExplorerView::refresh_current(&del_view, wh, cx);
+                    })),
+                    on_image: Some(Rc::new(move |image, wh, cx| {
+                        ExplorerView::open_lightbox(&img_view, image, wh, cx);
+                    })),
+                    on_preview: None,
+                },
                 cx,
-                Some(Rc::new(move |_c, wh, cx| {
-                    del_view.update(cx, |v, cx| {
-                        v.preview = None;
-                        v.preview_focus = None;
-                        cx.notify();
-                    });
-                    ExplorerView::refresh_current(&del_view, wh, cx);
-                })),
-            );
-            card.set_expanded(true);
-            card.set_on_image(Rc::new(move |image, wh, cx| {
-                ExplorerView::open_lightbox(&img_view, image, wh, cx);
-            }));
-            card
+            )
         });
         view.update(cx, |v, cx| {
             v.preview = Some(preview);

@@ -36,7 +36,7 @@ pub enum Segment {
         label: String,
         url: String,
     },
-    /// 正文内嵌图短链：灯箱未做，点击仅记日志。
+    /// 正文内嵌图短链：点击进灯箱看原图（经卡片的灯箱回调）。
     InlinePic {
         pic_id: String,
     },
@@ -290,35 +290,43 @@ fn render_text_view(
     view.text_sm().into_any_element()
 }
 
+/// 正文渲染输入：文本 + 查表 + 所属卡片（表情/内嵌图回查用）。
+/// `render_preview`（缩略：行裁、不可选）与 `render_full`（全文：不限行、可选）
+/// 共用一份输入，模式差异只由 `max_lines` 表达。
+pub struct TextSource<'a> {
+    pub text: &'a str,
+    pub emoji_map: &'a HashMap<String, String>,
+    pub url_struct: Option<&'a UrlStruct>,
+    pub inline_map: &'a HashMap<String, String>,
+    pub card: &'a Entity<PostCardView>,
+}
+
 /// 卡片缩略正文：换行压成空格（对标 Tauri 预览）→ 分词 → Markdown →
 /// `TextView`（`max_lines` 行裁，无字符截断，不会只剩省略号）。
-pub fn render_preview(
-    id: impl Into<ElementId>,
-    text: &str,
-    emoji_map: &HashMap<String, String>,
-    url_struct: Option<&UrlStruct>,
-    inline_map: &HashMap<String, String>,
-    card: &Entity<PostCardView>,
-) -> AnyElement {
-    let flat = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-    let markdown = to_markdown(&tokenize(&flat, emoji_map, url_struct, inline_map));
-    render_text_view(id, markdown, card, Some(PREVIEW_MAX_LINES))
+pub fn render_preview(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement {
+    let flat = src.text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let markdown = to_markdown(&tokenize(
+        &flat,
+        src.emoji_map,
+        src.url_struct,
+        src.inline_map,
+    ));
+    render_text_view(id, markdown, src.card, Some(PREVIEW_MAX_LINES))
 }
 
 /// 全文（预览弹窗用，不限行）：`\n` 转硬换行（对标 Tauri `pre-wrap`）
 /// → 分词 → Markdown → `TextView`。
-pub fn render_full(
-    id: impl Into<ElementId>,
-    text: &str,
-    emoji_map: &HashMap<String, String>,
-    url_struct: Option<&UrlStruct>,
-    inline_map: &HashMap<String, String>,
-    card: &Entity<PostCardView>,
-) -> AnyElement {
-    let normalized = text
+pub fn render_full(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement {
+    let normalized = src
+        .text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .replace('\n', "  \n");
-    let markdown = to_markdown(&tokenize(&normalized, emoji_map, url_struct, inline_map));
-    render_text_view(id, markdown, card, None)
+    let markdown = to_markdown(&tokenize(
+        &normalized,
+        src.emoji_map,
+        src.url_struct,
+        src.inline_map,
+    ));
+    render_text_view(id, markdown, src.card, None)
 }

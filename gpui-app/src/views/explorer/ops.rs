@@ -10,7 +10,7 @@ use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::{ExplorerView, POSTS_PER_PAGE};
 use crate::backend::{BackendClient, notify_error};
-use crate::components::post_card::{OnDeleted, OnImage, OnPreview, PostCardView};
+use crate::components::post_card::{CardCallbacks, OnDeleted, OnImage, OnPreview, PostCardView};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
 const MAX_CARD_IMAGES: usize = 3;
@@ -102,15 +102,17 @@ pub(crate) fn execute_query(
                             .into_iter()
                             .map(|info| {
                                 cx.new(|cx| {
-                                    let mut card = PostCardView::new(
+                                    PostCardView::assembled(
                                         info,
                                         MAX_CARD_IMAGES,
+                                        false,
+                                        CardCallbacks {
+                                            on_deleted: Some(on_deleted.clone()),
+                                            on_image: Some(on_image.clone()),
+                                            on_preview: Some(on_preview.clone()),
+                                        },
                                         cx,
-                                        Some(on_deleted.clone()),
-                                    );
-                                    card.set_on_image(on_image.clone());
-                                    card.set_on_preview(on_preview.clone());
-                                    card
+                                    )
                                 })
                             })
                             .collect();
