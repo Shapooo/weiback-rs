@@ -608,20 +608,54 @@ impl PostCardView {
         for (image, entity) in shown {
             // 附图 id 全局唯一（后端 blob 键），直接做元素 id。
             let el_id = format!("card-thumb-{}", attached_id(image));
-            let mut cell =
-                v_flex()
-                    .gap_1()
-                    .child(clickable(el_id, image, entity.read(cx).render_image()));
-            match image {
-                AttachedImage::LivePhoto { .. } => {
-                    cell = cell.child(div().text_xs().child("LIVE"));
-                }
-                AttachedImage::VideoCover { .. } => {
-                    cell = cell.child(div().text_xs().child("▶ 播放"));
-                }
-                _ => {}
-            }
-            row = row.child(cell);
+            // 角标只压在已加载成图上（对标 Tauri 版：加载中/失败占位不带角标）。
+            let loaded = matches!(entity.read(cx).state, ImageLoad::Loaded(_));
+            let thumb = entity.read(cx).render_image();
+            // LIVE / 播放角标叠在图上（relative 父盒 + absolute 角标），
+            // 不再是图下方的独立文字行（对标 Tauri 版 AttachedImage）。
+            // LIVE 放左下角半透明黑底白字（Tauri 版在左上，按需求放左下）；
+            // 视频为整图压暗 + 居中播放图标（图标约图宽一半）。
+            let thumb: AnyElement = match (image, loaded) {
+                (AttachedImage::LivePhoto { .. }, true) => div()
+                    .relative()
+                    .w(px(THUMBNAIL_PX))
+                    .h(px(THUMBNAIL_PX))
+                    .child(thumb)
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(4.))
+                            .left(px(4.))
+                            .bg(hsla(0., 0., 0., 0.5))
+                            .rounded_md()
+                            .px_1()
+                            .text_size(px(9.))
+                            .font_bold()
+                            .text_color(rgb(0xffffff))
+                            .child("LIVE"),
+                    )
+                    .into_any_element(),
+                (AttachedImage::VideoCover { .. }, true) => div()
+                    .relative()
+                    .w(px(THUMBNAIL_PX))
+                    .h(px(THUMBNAIL_PX))
+                    .child(thumb)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(hsla(0., 0., 0., 0.2))
+                            .rounded_md()
+                            .text_color(hsla(0., 0., 1., 0.8))
+                            .child(Icon::new(IconName::Play).with_size(px(THUMBNAIL_PX / 2.))),
+                    )
+                    .into_any_element(),
+                _ => thumb,
+            };
+            row = row.child(clickable(el_id, image, thumb));
         }
         if remaining > 0 {
             row = row.child(
