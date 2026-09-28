@@ -15,6 +15,7 @@ use chrono::Local;
 
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
@@ -232,7 +233,7 @@ fn short_time(post: &weiback::models::Post) -> String {
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
 /// 缩略图 / 内嵌图点击：父视图打开灯箱。
 pub type OnImage = Rc<dyn Fn(AttachedImage, gpui_kit::AnyWindowHandle, &mut App)>;
-/// 展开全文点击：父视图打开预览弹窗。
+/// 卡片点击：收起态整卡可点 → 父视图打开预览弹窗（展开态不挂）。
 pub type OnPreview = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
 
 /// 一张帖子卡片（展示 + 单卡操作，图片与表情为子 Entity）。
@@ -331,7 +332,7 @@ impl PostCardView {
         self.on_image = Some(cb);
     }
 
-    /// 设置展开全文回调（→ 预览弹窗）。
+    /// 设置卡片点击回调（收起态整卡可点 → 预览弹窗）。
     pub fn set_on_preview(&mut self, cb: OnPreview) {
         self.on_preview = Some(cb);
     }
@@ -462,6 +463,8 @@ impl PostCardView {
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw).small())
                     .on_click(move |_, _, cx: &mut App| {
+                        // 按钮点击不冒泡到卡片展开。
+                        cx.stop_propagation();
                         Self::rebackup(&v, wh, cx);
                     }),
             );
@@ -475,6 +478,7 @@ impl PostCardView {
                     .ghost()
                     .icon(Icon::new(IconName::ExternalLink).small())
                     .on_click(move |_, _, cx: &mut App| {
+                        cx.stop_propagation();
                         cx.open_url(&format!("https://weibo.com/{uid}/{idstr}"));
                     }),
             );
@@ -486,24 +490,11 @@ impl PostCardView {
                     .ghost()
                     .icon(Icon::new(IconName::Trash).small())
                     .on_click(move |_, _, cx: &mut App| {
+                        cx.stop_propagation();
                         v.update(cx, |v, cx| {
                             v.confirm_delete = true;
                             cx.notify();
                         });
-                    }),
-            );
-        }
-        if self.on_preview.is_some() && !self.expanded {
-            let v = view.clone();
-            row = row.child(
-                Button::new(("expand-post", post.id as u64))
-                    .ghost()
-                    .icon(Icon::new(IconName::Expand).small())
-                    .on_click(move |_, window, cx: &mut App| {
-                        let weak = v.downgrade();
-                        if let Some(cb) = v.read(cx).on_preview.clone() {
-                            cb(weak, window.window_handle(), cx);
-                        }
                     }),
             );
         }
@@ -536,6 +527,7 @@ impl PostCardView {
                             .ghost()
                             .label("取消")
                             .on_click(move |_, _, cx: &mut App| {
+                                cx.stop_propagation();
                                 cancel_view.update(cx, |v, cx| {
                                     v.confirm_delete = false;
                                     cx.notify();
@@ -546,6 +538,7 @@ impl PostCardView {
                         Button::new(("delete-shallow", id as u64))
                             .label("浅层删除")
                             .on_click(move |_, _, cx: &mut App| {
+                                cx.stop_propagation();
                                 shallow_view.update(cx, |v, cx| {
                                     v.delete_post(false, wh, cx)
                                 });
@@ -556,6 +549,7 @@ impl PostCardView {
                             .danger()
                             .label("深层删除")
                             .on_click(move |_, _, cx: &mut App| {
+                                cx.stop_propagation();
                                 deep_view.update(cx, |v, cx| v.delete_post(true, wh, cx));
                             }),
                     ),
@@ -566,7 +560,7 @@ impl PostCardView {
     fn render_thumbnails(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let wh = window.window_handle();
         let on_image = self.on_image.clone();
-        // 点击缩略图 → 灯箱；无回调时保持纯展示。
+        // 点击缩略图 → 灯箱（stop 冒泡，只有点击图片之外才展开卡片）。
         let clickable = |id: String, image: &AttachedImage, inner: AnyElement| match &on_image {
             Some(cb) => {
                 let cb = cb.clone();
@@ -575,6 +569,7 @@ impl PostCardView {
                     .id(id)
                     .cursor_pointer()
                     .on_click(move |_, _, cx: &mut App| {
+                        cx.stop_propagation();
                         cb(image.clone(), wh, cx);
                     })
                     .child(inner)
@@ -757,6 +752,26 @@ impl Render for PostCardView {
         if !self.images.is_empty() {
             card = card.child(self.render_thumbnails(window, cx));
         }
-        card.into_any_element()
+        let el = card.into_any_element();
+        // 收起态整卡可点展开（头像/正文/空白都冒泡到这里；缩略图、按钮、
+        // 文本链接各自 stop 不冒泡）。展开态卡片点击无动作。
+        // hover 高亮纯样式条件，不进渲染循环；底色跟 GroupBox 同圆角。
+        if !self.expanded
+            && let Some(cb) = self.on_preview.clone()
+        {
+            let weak = view.downgrade();
+            let hover_bg = cx.theme().muted;
+            let hover_radius = cx.theme().radius;
+            return div()
+                .id(("post-card", post_id))
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).rounded(hover_radius))
+                .on_click(move |_, window, cx: &mut App| {
+                    cb(weak.clone(), window.window_handle(), cx);
+                })
+                .child(el)
+                .into_any_element();
+        }
+        el
     }
 }

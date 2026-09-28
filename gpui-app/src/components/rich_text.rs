@@ -266,8 +266,9 @@ fn render_text_view(
     max_lines: Option<usize>,
 ) -> AnyElement {
     let card = card.clone();
+    // 全文（max_lines=None）即展开态：文字可选中；缩略态不可选，保证点击展开干脆。
     let mut view = TextView::markdown(id, markdown)
-        .selectable(false)
+        .selectable(max_lines.is_none())
         .plugin(EmojiPlugin { card: card.clone() })
         .on_link_click(move |url, _, window, cx| {
             if let Some(pic_id) = url.strip_prefix("inline-pic:") {

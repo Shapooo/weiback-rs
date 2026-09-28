@@ -26,8 +26,9 @@ use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::{IconName, IndexPath, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, IconName, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
+use gpui_kit_assets::IconName as AssetIconName;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
@@ -259,7 +260,6 @@ impl ExplorerView {
         };
         let del_view = view.clone();
         let img_view = view.clone();
-        let pv_view = view.clone();
         let focus = cx.focus_handle();
         let preview = cx.new(|cx| {
             let mut card = PostCardView::new(
@@ -278,9 +278,6 @@ impl ExplorerView {
             card.set_expanded(true);
             card.set_on_image(Rc::new(move |image, wh, cx| {
                 ExplorerView::open_lightbox(&img_view, image, wh, cx);
-            }));
-            card.set_on_preview(Rc::new(move |card, wh, cx| {
-                ExplorerView::open_preview(&pv_view, card, wh, cx);
             }));
             card
         });
@@ -379,6 +376,10 @@ impl ExplorerView {
                         // max_h 封顶后内部滚动）。kit 的 overflow_y_scrollbar
                         // 根节点是 size_full，在弹窗这种高度 auto 的父容器里
                         // 高度会塌到 0（之前窄条 bug 的原因），只适合定高父容器。
+                        // 弹窗根截停鼠标按下冒泡：内部点击到不了 backdrop，
+                        // 点卡片/按钮/文字都不会误关（X/背景/ESC 照常退出）。
+                        // 首行右上 X：退出展开（背景点击/ESC 同样退出）。
+                        let close_view = view.clone();
                         v_flex()
                             .popover_style(cx)
                             .p_3()
@@ -386,6 +387,21 @@ impl ExplorerView {
                             .max_h(px(vh * 0.9))
                             .id("preview-scroll")
                             .overflow_y_scroll()
+                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .child(
+                                h_flex().justify_end().child(
+                                    Button::new("preview-close")
+                                        .ghost()
+                                        .icon(Icon::new(AssetIconName::X).small())
+                                        .on_click(move |_, _, cx: &mut App| {
+                                            close_view.update(cx, |v, cx| {
+                                                v.preview = None;
+                                                v.preview_focus = None;
+                                                cx.notify();
+                                            });
+                                        }),
+                                ),
+                            )
                             .child(preview.into_any_element())
                     }),
             );
@@ -846,8 +862,7 @@ impl ExplorerView {
             .min_h_0()
             .child(div().text_sm().child(header))
             .child(
-                grid
-                    .overflow_y_scrollbar()
+                grid.overflow_y_scrollbar()
                     .id("explorer-post-columns")
                     .pr(px(20.)),
             )
