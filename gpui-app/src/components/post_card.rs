@@ -37,6 +37,8 @@ pub const CARD_GRID_GAP_PX: f32 = 12.0;
 
 /// 缩略图边长（与 Tauri 版一致）。
 const THUMBNAIL_PX: f32 = 70.0;
+/// 单图展示高度：宽度占满卡片列，高度固定截取中间一段（见 `render_single`）。
+const SINGLE_IMAGE_H_PX: f32 = 300.0;
 /// 头像直径。
 const AVATAR_PX: f32 = 36.0;
 
@@ -193,13 +195,27 @@ impl AsyncImage {
         }
     }
 
+    /// 方块缩略图（多图）：固定盒 + 真裁剪。
+    ///
+    /// 框架 `img` 的 `Cover` 只算绘制矩形、不裁剪（绘制会溢出布局边界，
+    /// 超高图因此画到卡片外面）；父盒定尺寸 + `overflow_hidden` 才真正截取中间。
     fn render_image(&self) -> AnyElement {
         let px_size = px(self.size_px);
         match &self.state {
-            ImageLoad::Loaded(image) => img(ImageSource::Image(image.clone()))
+            ImageLoad::Loaded(image) => div()
                 .w(px_size)
                 .h(px_size)
-                .object_fit(ObjectFit::Cover)
+                .overflow_hidden()
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(ImageSource::Image(image.clone()))
+                        .w(px_size)
+                        .h(px_size)
+                        .object_fit(ObjectFit::Cover),
+                )
                 .into_any_element(),
             ImageLoad::Loading => div()
                 .w(px_size)
@@ -210,6 +226,43 @@ impl AsyncImage {
             ImageLoad::Failed => div()
                 .w(px_size)
                 .h(px_size)
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gray())
+                .child(div().text_xs().child("无图"))
+                .into_any_element(),
+        }
+    }
+
+    /// 单图展示：宽占满列、高固定，超高/超宽只取中间一段。
+    ///
+    /// `img` 只定高、宽按原比例推导，居中后双向溢出由父盒裁掉；
+    /// 正常比例小图完整居中显示（两侧/上下留灰底）。
+    fn render_single(&self) -> AnyElement {
+        let h = px(SINGLE_IMAGE_H_PX);
+        match &self.state {
+            ImageLoad::Loaded(image) => div()
+                .w_full()
+                .h(h)
+                .overflow_hidden()
+                .rounded_md()
+                .bg(gray())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(img(ImageSource::Image(image.clone())).h(h))
+                .into_any_element(),
+            ImageLoad::Loading => div()
+                .w_full()
+                .h(h)
+                .rounded_md()
+                .bg(gray())
+                .into_any_element(),
+            ImageLoad::Failed => div()
+                .w_full()
+                .h(h)
                 .rounded_md()
                 .flex()
                 .items_center()
@@ -591,6 +644,26 @@ impl PostCardView {
             self.images.iter().take(self.max_images).collect()
         };
         let remaining = self.images.len().saturating_sub(shown.len());
+        // 单图大展示（宽占满、高截中间），多图保持等比方块并排。
+        if self.images.len() == 1
+            && let Some((image, entity)) = shown.first()
+        {
+            let el_id = format!("card-single-{}", attached_id(image));
+            let mut cell =
+                v_flex()
+                    .gap_1()
+                    .child(clickable(el_id, image, entity.read(cx).render_single()));
+            match image {
+                AttachedImage::LivePhoto { .. } => {
+                    cell = cell.child(div().text_xs().child("LIVE"));
+                }
+                AttachedImage::VideoCover { .. } => {
+                    cell = cell.child(div().text_xs().child("▶ 播放"));
+                }
+                _ => {}
+            }
+            return cell.into_any_element();
+        }
         let mut row = h_flex().gap_2().flex_wrap();
         for (image, entity) in shown {
             // 附图 id 全局唯一（后端 blob 键），直接做元素 id。
