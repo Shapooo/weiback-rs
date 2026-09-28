@@ -40,6 +40,8 @@ fn main() {
             backend::BackendStatus::Uninitialized => {}
         }
 
+        // TODO(阶段 4)：任务/下载中关闭确认。gpui-pre 无窗口关闭 veto API
+        //（点 X 直接关进程，做不了 Tauri 版 `onCloseRequested` 拦截），待框架支持。
         let window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
