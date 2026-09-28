@@ -3,25 +3,28 @@
 //! - 打开页面即经 `BackendClient::get_config` 加载并填充表单；
 //! - 保存：将表单收集为 `Config` 经 `set_config` 落盘，成功刷新快照；
 //! - 重置：将表单恢复为上次加载/保存的快照；
+//! - 保存/重置按钮在表单与快照一致（不脏）或保存中时禁用；
+//! - 图片/视频路径行带“选择…”按钮，经 GPUI 原生目录对话框填充（与浏览页导出共用模式）；
+//! - 暗色模式开关即时调 `Theme::change` 切换，不持久化（与 Tauri 版内存主题一致）；
 //! - 后端错误与数字解析错误经 `Notification` 上屏。
-//!
-//! 未接入（后续）：脏检查禁用按钮、路径选择器、`dark_mode` 接主题系统。
 
 use std::time::Duration;
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error, info, warn};
 use weiback::config::Config;
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
 
 mod ops;
 use ops::{QUALITY_DEFS, quality_to_idx, spawn_load};
@@ -75,7 +78,9 @@ impl SettingsView {
                 )
             }),
             quality_idx: 0,
-            dark_mode: false,
+            // 暗色开关是纯 UI 状态（与 Tauri 版内存主题一致，不进 Config）：
+            // 初值取当前主题，避免与实际显示错位。
+            dark_mode: cx.theme().mode.is_dark(),
             download_pics: true,
             static_html: false,
             snapshot: None,
@@ -109,7 +114,7 @@ impl SettingsView {
         label: &'static str,
         checked: bool,
         view: &Entity<Self>,
-        on_flip: impl Fn(&mut Self) -> bool + 'static,
+        on_flip: impl Fn(&mut Self, &mut App) -> bool + 'static,
     ) -> Switch {
         let view = view.clone();
         Switch::new(id)
@@ -117,7 +122,7 @@ impl SettingsView {
             .checked(checked)
             .on_click(move |new_value, _, cx: &mut App| {
                 cx.update_entity(&view, |this, cx| {
-                    let v = on_flip(this);
+                    let v = on_flip(this, cx);
                     debug_assert_eq!(v, *new_value);
                     debug!("{id} -> {new_value}");
                     cx.notify();
@@ -125,17 +130,24 @@ impl SettingsView {
             })
     }
 
-    fn flip_dark_mode(this: &mut Self) -> bool {
+    fn flip_dark_mode(this: &mut Self, cx: &mut App) -> bool {
         this.dark_mode = !this.dark_mode;
+        let mode = if this.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        Theme::change(mode, None, cx);
+        info!("theme -> {}", if this.dark_mode { "dark" } else { "light" });
         this.dark_mode
     }
 
-    fn flip_download_pics(this: &mut Self) -> bool {
+    fn flip_download_pics(this: &mut Self, _cx: &mut App) -> bool {
         this.download_pics = !this.download_pics;
         this.download_pics
     }
 
-    fn flip_static_html(this: &mut Self) -> bool {
+    fn flip_static_html(this: &mut Self, _cx: &mut App) -> bool {
         this.static_html = !this.static_html;
         this.static_html
     }
@@ -242,6 +254,101 @@ impl SettingsView {
         .detach();
     }
 
+    /// 表单是否与快照不一致（不一致才允许保存/重置）。
+    ///
+    /// 只比较会进 `collect_config` 的字段：`dark_mode` 是纯 UI 状态，
+    /// `adv_dev_path` 当前不参与收集（与保存一致，见 `collect_config`），
+    /// 两者都不计入。
+    fn is_dirty(&self, cx: &App) -> bool {
+        let Some(base) = self.snapshot.as_ref() else {
+            return false;
+        };
+        if self.download_pics != base.download_pictures {
+            return true;
+        }
+        if self.static_html != base.static_html {
+            return true;
+        }
+        if self.quality_idx != quality_to_idx(base.picture_definition) {
+            return true;
+        }
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
+        text(&self.per_html_input) != base.posts_per_html.to_string()
+            || text(&self.adv_backup_interval) != base.backup_task_interval.as_secs().to_string()
+            || text(&self.adv_other_interval) != base.other_task_interval.as_secs().to_string()
+            || text(&self.adv_fetch_count) != base.posts_count.to_string()
+            || text(&self.adv_retry) != base.sdk_config.retry_times.to_string()
+            || text(&self.adv_timeout) != base.sdk_config.timeout.as_secs().to_string()
+            || text(&self.adv_pic_path) != base.picture_path.to_string_lossy()
+            || text(&self.adv_video_path) != base.video_path.to_string_lossy()
+    }
+}
+
+/// 路径选择目标（图片 / 视频保存路径）。
+#[derive(Clone, Copy)]
+enum PathField {
+    Picture,
+    Video,
+}
+
+impl PathField {
+    fn title(self) -> &'static str {
+        match self {
+            PathField::Picture => "选择图片保存路径",
+            PathField::Video => "选择视频保存路径",
+        }
+    }
+}
+
+impl SettingsView {
+    /// 路径行“选择…”按钮逻辑：原生目录对话框 → 回填输入框；取消只记 info。闭包里只调它。
+    fn browse_path(
+        view: &Entity<Self>,
+        field: PathField,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(field.title().into()),
+        });
+        let view = view.clone();
+        cx.spawn(async move |cx| {
+            let dir = match picked.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
+                _ => {
+                    cx.update(|cx| {
+                        let _ = window_handle.update(cx, |_, window, cx| {
+                            notify_info(window, cx, "已取消选择");
+                        });
+                    });
+                    return;
+                }
+            };
+            let dir_str = dir.to_string_lossy().into_owned();
+            debug!("{} -> {dir_str:?}", field.title());
+            cx.update(|cx| {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        let input = match field {
+                            PathField::Picture => &v.adv_pic_path,
+                            PathField::Video => &v.adv_video_path,
+                        };
+                        cx.update_entity(input, |s, cx| {
+                            s.set_value(dir_str, window, cx);
+                        });
+                        cx.notify();
+                    });
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+impl SettingsView {
     /// 从表单收集为 `Config`（以快照为底，只覆盖本页可编辑字段）。
     fn collect_config(&self, cx: &App) -> Result<Config, String> {
         let base = self.snapshot.clone().ok_or("设置尚未加载完成")?;
@@ -282,10 +389,12 @@ impl SettingsView {
     /// 三个开关（宽屏两列、窄屏单列）。
     fn render_switches(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let row =
-            |id: &'static str, label: &'static str, checked: bool, flip: fn(&mut Self) -> bool| {
-                Self::switch_row(id, label, checked, &view, flip)
-            };
+        let row = |id: &'static str,
+                   label: &'static str,
+                   checked: bool,
+                   flip: fn(&mut Self, &mut App) -> bool| {
+            Self::switch_row(id, label, checked, &view, flip)
+        };
         let dark = || {
             row(
                 "dark-mode",
@@ -358,21 +467,37 @@ impl SettingsView {
         }
     }
 
-    /// 高级设置 8 个输入框（宽屏两列、窄屏单列）。
-    fn render_advanced(&self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
+    /// 高级设置：数字两两成行（宽屏）+ 路径选择行 + 开发者路径。
+    fn render_advanced(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let pair = |a: &Entity<InputState>, b: &Entity<InputState>| {
             h_flex()
                 .gap_3()
                 .child(div().flex_1().child(Input::new(a)))
                 .child(div().flex_1().child(Input::new(b)))
         };
+        let view = cx.entity();
+        let path_row =
+            |input: &Entity<InputState>, field: PathField, id: &'static str| {
+                let v = view.clone();
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(input)))
+                    .child(Button::new(id).label("选择…").on_click(
+                        move |_, window, cx: &mut App| {
+                            Self::browse_path(&v, field, window.window_handle(), cx);
+                        },
+                    ))
+            };
+        let pic_row = path_row(&self.adv_pic_path, PathField::Picture, "browse-pic-path");
+        let video_row = path_row(&self.adv_video_path, PathField::Video, "browse-video-path");
         if is_wide(window) {
             v_flex()
                 .gap_3()
                 .child(pair(&self.adv_backup_interval, &self.adv_other_interval))
                 .child(pair(&self.adv_fetch_count, &self.adv_retry))
-                .child(pair(&self.adv_timeout, &self.adv_pic_path))
-                .child(pair(&self.adv_video_path, &self.adv_dev_path))
+                .child(pair(&self.adv_timeout, &self.adv_dev_path))
+                .child(pic_row)
+                .child(video_row)
                 .into_any_element()
         } else {
             v_flex()
@@ -382,20 +507,20 @@ impl SettingsView {
                 .child(Input::new(&self.adv_fetch_count))
                 .child(Input::new(&self.adv_retry))
                 .child(Input::new(&self.adv_timeout))
-                .child(Input::new(&self.adv_pic_path))
-                .child(Input::new(&self.adv_video_path))
                 .child(Input::new(&self.adv_dev_path))
+                .child(pic_row)
+                .child(video_row)
                 .into_any_element()
         }
     }
 
-    /// 底部重置 / 保存按钮行。
+    /// 底部重置 / 保存按钮行：表单不脏或保存中时禁用（对标 Tauri 版 `isChanged`）。
     fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let reset_view = view.clone();
         let save_view = view.clone();
         let save_window = window.window_handle();
-        let busy = self.saving;
+        let disabled = self.saving || !self.is_dirty(cx);
         h_flex()
             .gap_2()
             .justify_end()
@@ -403,7 +528,7 @@ impl SettingsView {
                 Button::new("reset-config")
                     .ghost()
                     .label("重置")
-                    .disabled(busy)
+                    .disabled(disabled)
                     .on_click(move |_, window, cx: &mut App| {
                         reset_view.update(cx, |v, cx| v.reset_form(window, cx));
                     }),
@@ -411,8 +536,12 @@ impl SettingsView {
             .child(
                 Button::new("save-config")
                     .primary()
-                    .label(if busy { "保存中…" } else { "保存" })
-                    .disabled(busy)
+                    .label(if self.saving {
+                        "保存中…"
+                    } else {
+                        "保存"
+                    })
+                    .disabled(disabled)
                     .on_click(move |_, window, cx: &mut App| {
                         save_view.update(cx, |v, cx| v.save_config(save_window, window, cx));
                     }),
