@@ -74,7 +74,12 @@ pub struct ExplorerView {
     pub(crate) busy: bool,
     jump_input: Entity<InputState>,
     preview: Option<Entity<PostCardView>>,
+    /// 预览弹窗焦点：`Dialog` 内置 `focus_trap` 只在焦点落入 trap 内才生效，
+    /// 内联 `base::Dialog` 不像 `window.open_dialog` 那样自动聚焦，需自持并在打开时聚焦。
+    preview_focus: Option<FocusHandle>,
     lightbox: Option<Entity<LightboxView>>,
+    /// 灯箱焦点（同上；层叠在预览之上，关闭时把焦点还给预览）。
+    lightbox_focus: Option<FocusHandle>,
     _subs: Vec<Subscription>,
 }
 
@@ -104,7 +109,9 @@ impl ExplorerView {
             busy: false,
             jump_input: cx.new(|cx| InputState::new(window, cx).placeholder("页码")),
             preview: None,
+            preview_focus: None,
             lightbox: None,
+            lightbox_focus: None,
             _subs: Vec::new(),
         };
         let jump_wh = window.window_handle();
@@ -229,10 +236,12 @@ impl ExplorerView {
     }
 
     /// 打开全文预览：按卡片内容建展开卡（全文 + 全部图，动作照常可用）。
+    /// 自持 `FocusHandle` 并聚焦，使 `Dialog` 内置的 focus trap 生效；
+    /// 预览固定 `layer 0`，灯箱用 `layer 1`（见 `render_overlays`）。
     pub(crate) fn open_preview(
         view: &Entity<Self>,
         card: WeakEntity<PostCardView>,
-        _wh: gpui_kit::AnyWindowHandle,
+        wh: gpui_kit::AnyWindowHandle,
         cx: &mut App,
     ) {
         let Some(info) = card.update(cx, |c, _| c.post_info()).ok() else {
@@ -241,6 +250,7 @@ impl ExplorerView {
         let del_view = view.clone();
         let img_view = view.clone();
         let pv_view = view.clone();
+        let focus = cx.focus_handle();
         let preview = cx.new(|cx| {
             let mut card = PostCardView::new(
                 info,
@@ -249,6 +259,7 @@ impl ExplorerView {
                 Some(Rc::new(move |_c, wh, cx| {
                     del_view.update(cx, |v, cx| {
                         v.preview = None;
+                        v.preview_focus = None;
                         cx.notify();
                     });
                     ExplorerView::refresh_current(&del_view, wh, cx);
@@ -265,51 +276,75 @@ impl ExplorerView {
         });
         view.update(cx, |v, cx| {
             v.preview = Some(preview);
+            v.preview_focus = Some(focus.clone());
             cx.notify();
+        });
+        let _ = wh.update(cx, |_, window, cx| {
+            window.focus(&focus, cx);
         });
     }
 
-    /// 打开灯箱：按附图建全量加载视图。
+    /// 打开灯箱：按附图建全量加载视图（`layer 1`，焦点入 trap；关闭时焦点回到预览）。
     pub(crate) fn open_lightbox(
         view: &Entity<Self>,
         image: AttachedImage,
-        _wh: gpui_kit::AnyWindowHandle,
+        wh: gpui_kit::AnyWindowHandle,
         cx: &mut App,
     ) {
         let close_view = view.clone();
+        let focus = cx.focus_handle();
         let entity = cx.new(|cx| {
             let mut lb = LightboxView::new(image, cx);
             lb.set_on_close(Rc::new(move |cx| {
-                close_view.update(cx, |v, cx| {
-                    v.lightbox = None;
-                    cx.notify();
-                });
+                Self::close_lightbox(&close_view, wh, cx);
             }));
             lb
         });
         view.update(cx, |v, cx| {
             v.lightbox = Some(entity);
+            v.lightbox_focus = Some(focus.clone());
             cx.notify();
+        });
+        let _ = wh.update(cx, |_, window, cx| {
+            window.focus(&focus, cx);
         });
     }
 
-    /// 预览弹窗 + 灯箱（`base::Dialog` 受控开关，ESC/背景点击由框架处理）。
+    /// 关闭灯箱并把焦点还给预览（预览若还在；图片点击与 ESC/背景关闭共用）。
+    fn close_lightbox(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        let preview_focus = view.read(cx).preview_focus.clone();
+        view.update(cx, |v, cx| {
+            v.lightbox = None;
+            v.lightbox_focus = None;
+            cx.notify();
+        });
+        if let Some(focus) = preview_focus {
+            let _ = wh.update(cx, |_, window, cx| {
+                window.focus(&focus, cx);
+            });
+        }
+    }
+
+    /// 预览弹窗 + 灯箱（`base::Dialog` 受控开关，ESC/背景点击由框架处理；
+    /// focus trap 由 `Dialog` 内置，打开时已聚焦对应 handle，预览 `layer 0`、灯箱 `layer 1`）。
     fn render_overlays(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let vp = window.viewport_size();
         let mut stack = div();
-        if let Some(preview) = &self.preview {
-            let preview = preview.clone();
+        if let (Some(preview), Some(focus)) = (self.preview.clone(), self.preview_focus.clone()) {
             let v = view.clone();
             stack = stack.child(
                 Dialog::new(cx)
                     .open(true)
+                    .focus_handle(focus)
+                    .layer(0, true)
                     .close_on_escape(true)
                     .close_on_backdrop_press(true)
                     .on_open_change(move |open, _, _, cx: &mut App| {
                         if !open {
                             v.update(cx, |v, cx| {
                                 v.preview = None;
+                                v.preview_focus = None;
                                 cx.notify();
                             });
                         }
@@ -333,20 +368,19 @@ impl ExplorerView {
                     ),
             );
         }
-        if let Some(lb) = &self.lightbox {
-            let lb = lb.clone();
+        if let (Some(lb), Some(focus)) = (self.lightbox.clone(), self.lightbox_focus.clone()) {
             let v = view.clone();
+            let wh = window.window_handle();
             stack = stack.child(
                 Dialog::new(cx)
                     .open(true)
+                    .focus_handle(focus)
+                    .layer(1, true)
                     .close_on_escape(true)
                     .close_on_backdrop_press(true)
                     .on_open_change(move |open, _, _, cx: &mut App| {
                         if !open {
-                            v.update(cx, |v, cx| {
-                                v.lightbox = None;
-                                cx.notify();
-                            });
+                            Self::close_lightbox(&v, wh, cx);
                         }
                     })
                     .backdrop(
