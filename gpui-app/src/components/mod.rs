@@ -1,3 +1,4 @@
+pub mod image_cache;
 pub mod lightbox;
 pub mod post_card;
 pub mod rich_text;

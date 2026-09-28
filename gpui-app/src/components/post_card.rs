@@ -1,12 +1,10 @@
 //! 帖子卡片：`PostInfo` -> 展示 + 单卡操作。
 //!
-//! 覆盖：头像（异步加载，失败回退用户名首字母）、用户名、时间 + id、
+//! 覆盖：头像（先查 LRU 缓存，未命中异步加载，失败回退用户名首字母）、用户名、时间 + id、
 //! 富文本正文（链接/@/话题/表情行内图，见 `rich_text`）、转发框、
 //! 缩略图行（异步加载 + LIVE/播放角标 + `+N`）。
 //! 操作：重备份 / 原文外链 / 删除（内联二次确认：取消/浅层/深层，
 //! 对标 Tauri 版删除对话框）；删除成功经 `on_deleted` 回调刷新列表。
-//!
-//! 未做（后续步骤）：全文预览、大图、转发原图。
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -24,10 +22,11 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 use image::GenericImageView as _;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 
 use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::components::image_cache::{cached_image, store_image};
 use crate::components::rich_text::{self, EMOJI_PX};
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
@@ -88,7 +87,9 @@ enum ImageLoad {
     Failed,
 }
 
-/// 一张异步图片：创建即经 Actor 拉取 blob，状态机驱动占位/成图/失败三种渲染。
+/// 一张异步图片：先查全局 LRU（见 `image_cache`），未命中才经 Actor 拉取 blob。
+/// 状态机驱动占位/成图/失败三种渲染；命中缓存的图片跨卡片共享同一 `Arc`，
+/// 框架侧 GPU 纹理缓存也随之命中。
 pub struct AsyncImage {
     state: ImageLoad,
     size_px: f32,
@@ -101,23 +102,34 @@ impl AsyncImage {
         let state = match blob_id {
             None => ImageLoad::Failed,
             Some(id) => {
-                let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-                cx.spawn(async move |weak, cx| {
-                    let loaded = match client.get_picture_blob(id).await {
-                        Ok(Some(bytes)) => decode_image(bytes).map(ImageLoad::Loaded),
-                        _ => None,
-                    }
-                    .unwrap_or(ImageLoad::Failed);
-                    cx.update(|cx| {
-                        weak.update(cx, |v, cx| {
-                            v.state = loaded;
-                            cx.notify();
-                        })
-                        .ok();
-                    });
-                })
-                .detach();
-                ImageLoad::Loading
+                if let Some((image, _)) = cached_image(&id) {
+                    debug!("image cache hit: {id}");
+                    ImageLoad::Loaded(image)
+                } else {
+                    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+                    cx.spawn(async move |weak, cx| {
+                        let loaded = match client.get_picture_blob(id.clone()).await {
+                            Ok(Some(bytes)) => decode_image(bytes),
+                            _ => None,
+                        };
+                        let loaded = match loaded {
+                            Some(image) => {
+                                store_image(id, image.clone(), None);
+                                ImageLoad::Loaded(image)
+                            }
+                            None => ImageLoad::Failed,
+                        };
+                        cx.update(|cx| {
+                            weak.update(cx, |v, cx| {
+                                v.state = loaded;
+                                cx.notify();
+                            })
+                            .ok();
+                        });
+                    })
+                    .detach();
+                    ImageLoad::Loading
+                }
             }
         };
         Self {
@@ -127,13 +139,39 @@ impl AsyncImage {
         }
     }
 
-    /// 原图加载（灯箱用）：同时解码自然尺寸供缩放计算。
+    /// 原图加载（灯箱用）：同时解码自然尺寸供缩放计算，尺寸回填缓存。
     pub fn new_full(blob_id: String, cx: &mut Context<Self>) -> Self {
+        if let Some((image, dims)) = cached_image(&blob_id) {
+            debug!("image cache hit (full): {blob_id}");
+            // 缓存里已有图：缺尺寸才解码一次并回填。
+            let natural = match dims {
+                Some(d) => Some(d),
+                None => {
+                    let d = image.bytes.as_slice();
+                    let d = image::load_from_memory(d).ok().map(|img| {
+                        let (w, h) = img.dimensions();
+                        (w as f32, h as f32)
+                    });
+                    if let Some(d) = d {
+                        store_image(blob_id, image.clone(), Some(d));
+                    }
+                    d
+                }
+            };
+            return Self {
+                state: ImageLoad::Loaded(image),
+                size_px: 0.0,
+                natural,
+            };
+        }
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         cx.spawn(async move |weak, cx| {
             let (state, natural) = match client.get_picture_blob(blob_id.clone()).await {
                 Ok(Some(bytes)) => match decode_image_full(bytes) {
-                    Some((image, dims)) => (ImageLoad::Loaded(image), Some(dims)),
+                    Some((image, dims)) => {
+                        store_image(blob_id, image.clone(), Some(dims));
+                        (ImageLoad::Loaded(image), Some(dims))
+                    }
                     None => (ImageLoad::Failed, None),
                 },
                 _ => (ImageLoad::Failed, None),

@@ -30,3 +30,4 @@ reqwest = { workspace = true }
 image = { workspace = true }
 
 anyhow = { workspace = true }
+lru = "0.18.5"
