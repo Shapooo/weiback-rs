@@ -798,6 +798,7 @@ impl ExplorerView {
                 .min_h_0()
                 .overflow_y_scrollbar()
                 .id("explorer-post-loading")
+                .pr(px(20.))
                 .child(loading_skeleton())
                 .child(loading_skeleton())
                 .child(loading_skeleton())
@@ -822,12 +823,20 @@ impl ExplorerView {
             }
             grid = grid.child(column);
         }
+        // 滚动条为覆盖式（overlay，不占布局，总宽约 16px，见 kit
+        // `scrollbar.rs` 的 WIDTH）：右侧留 20px，让滚动条贴在最右列
+        // 卡片边框右侧、不再压住边框。
         v_flex()
             .gap_3()
             .flex_1()
             .min_h_0()
             .child(div().text_sm().child(header))
-            .child(grid.overflow_y_scrollbar().id("explorer-post-columns"))
+            .child(
+                grid
+                    .overflow_y_scrollbar()
+                    .id("explorer-post-columns")
+                    .pr(px(20.)),
+            )
             .into_any_element()
     }
 
