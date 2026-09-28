@@ -50,6 +50,12 @@ pub(crate) const POSTS_PER_PAGE: u32 = 12;
 const SIDEBAR_WIDTH_PX: f32 = 220.0;
 const PAGE_PADDING_X_PX: f32 = 40.0;
 
+/// 预览弹窗宽度：随视口动态变化（视口宽减两侧留白），宽屏封顶居中，
+/// 避免固定宽度在大屏上过窄逼仄、小屏上溢出。
+const PREVIEW_MAX_WIDTH_PX: f32 = 880.0;
+const PREVIEW_H_MARGIN_PX: f32 = 80.0;
+const PREVIEW_MIN_WIDTH_PX: f32 = 320.0;
+
 /// 瀑布流列数：按 MIN 宽度能装下几列就算几列（不超过卡片数）。
 fn column_count(window: &Window, card_count: usize) -> usize {
     let viewport_w: f32 = window.viewport_size().width.into();
@@ -363,17 +369,25 @@ impl ExplorerView {
                             .bg(hsla(0.0, 0.0, 0.0, 0.5))
                             .into_any_element(),
                     )
-                    .popup(
+                    .popup({
+                        // 宽度随视口动态变化：窄窗跟随视口留边，宽屏封顶居中。
+                        let vw = f32::from(vp.width);
+                        let vh = f32::from(vp.height);
+                        let preview_w = (vw - PREVIEW_H_MARGIN_PX)
+                            .clamp(PREVIEW_MIN_WIDTH_PX, PREVIEW_MAX_WIDTH_PX);
+                        // 高度贴内容：用原生 overflow_y_scroll（按内容定高、
+                        // max_h 封顶后内部滚动）。kit 的 overflow_y_scrollbar
+                        // 根节点是 size_full，在弹窗这种高度 auto 的父容器里
+                        // 高度会塌到 0（之前窄条 bug 的原因），只适合定高父容器。
                         v_flex()
                             .popover_style(cx)
                             .p_3()
-                            .gap_2()
-                            .w(px(600.))
-                            .max_h(px(f32::from(vp.height) * 0.9))
-                            .overflow_y_scrollbar()
+                            .w(px(preview_w))
+                            .max_h(px(vh * 0.9))
                             .id("preview-scroll")
-                            .child(preview.into_any_element()),
-                    ),
+                            .overflow_y_scroll()
+                            .child(preview.into_any_element())
+                    }),
             );
         }
         if let (Some(lb), Some(focus)) = (self.lightbox.clone(), self.lightbox_focus.clone()) {

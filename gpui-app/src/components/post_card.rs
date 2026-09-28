@@ -678,12 +678,15 @@ impl Render for PostCardView {
             )
         };
         body = body.child(text_el);
-        let mut card = GroupBox::new()
-            .outline()
-            .w_full()
-            .min_w(px(CARD_MIN_WIDTH_PX))
-            .max_w(px(CARD_MAX_WIDTH_PX))
-            .child(body);
+        // 展开模式（预览弹窗）吃满弹窗宽度：不设 MIN/MAX 下限上限，
+        // 让外圈边框贴到弹窗内边距，避免右侧留空白；卡片态才守瀑布流列宽上下限。
+        let mut card = GroupBox::new().outline().w_full();
+        if !self.expanded {
+            card = card
+                .min_w(px(CARD_MIN_WIDTH_PX))
+                .max_w(px(CARD_MAX_WIDTH_PX));
+        }
+        card = card.child(body);
         if let Some(retweeted) = &self.info.post.retweeted_status {
             let name = retweeted
                 .user
