@@ -12,10 +12,10 @@ weiback = { path = "../weiback" }
 
 # GPUI UI 框架：只依赖 gpui-kit（它内部已带匹配版本的 gpui，
 # `use gpui_kit::*` 即 GPUI API），不要再单独依赖 gpui，避免双版本类型冲突。
-gpui-kit = "0.6.6"
+gpui-kit = "0.7"
 # 图标资源：kit 默认只嵌入组件内部用的图标子集，
 # 侧边栏等处用的完整 Lucide 图标需要 AllAssets（此 crate 提供）。
-gpui-kit-assets = "0.6"
+gpui-kit-assets = "0.7"
 
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -30,4 +30,4 @@ reqwest = { workspace = true }
 image = { workspace = true }
 
 anyhow = { workspace = true }
-lru = "0.18.5"
+lru = "0.18"

@@ -1,7 +1,6 @@
 //! 根 Entity：只保留页面分发 + 侧边栏折叠状态。
 //! 各页面的输入框、选项等状态由各视图 Entity 自己持有（见 `views/`）。
 
-use gpui_kit::component::Root;
 use gpui_kit::component::sidebar::SidebarToggleButton;
 use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -136,7 +135,7 @@ impl WeibackApp {
 }
 
 impl Render for WeibackApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current;
         h_flex()
             .size_full()
@@ -176,8 +175,5 @@ impl Render for WeibackApp {
                         NavPage::About => self.about.clone().into_any_element(),
                     }),
             )
-            // kit `Dialog`（`window.open_dialog`）必须由应用显式渲染该层，
-            // 否则打开后无任何显示（见 `Root::render_dialog_layer` 注释）。
-            .children(Root::render_dialog_layer(window, cx))
     }
 }
