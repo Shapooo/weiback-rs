@@ -2,10 +2,12 @@
 //!
 //! # 冒泡边界（必读）
 //!
-//! GPUI 的鼠标事件按绘制顺序 front→back 逐 hitbox 触发、直到有人截停。
+//! GPUI 的鼠标事件按绘制顺序 front→back 逐 hovered hitbox 触发、直到有人截停。
 //! 卡片的交互约定只有一条：**子树内一切可交互元素必须在边界内截停，
 //! 只有裸区（头像 / 正文非链接区 / 空白）冒泡到卡片级 `on_preview`**；
-//! 弹窗根截停保护 backdrop（见 explorer）。
+//! 弹窗根用 `occlude_mouse` 让身后 hitbox 报未 hover，保护 backdrop
+//!（内部按下到不了它的关闭 handler；窗口级文字选择落锚不查 hover，
+//! 照常工作——此处不能用 stop 截停，否则连落锚一起掐掉）。
 //!
 //! 为此所有卡片内点击 handler 必须经 [`isolated`] 包装（先截停再执行业务）；
 //! 直接手写 `cx.stop_propagation()` 视为违规（可 grep 审计：卡片内的

@@ -380,8 +380,11 @@ impl ExplorerView {
                         // max_h 封顶后内部滚动）。kit 的 overflow_y_scrollbar
                         // 根节点是 size_full，在弹窗这种高度 auto 的父容器里
                         // 高度会塌到 0（之前窄条 bug 的原因），只适合定高父容器。
-                        // 弹窗根截停鼠标按下冒泡：内部点击到不了 backdrop，
-                        // 点卡片/按钮/文字都不会误关（X/背景/ESC 照常退出）。
+                        // 弹窗根 occlude 身后 hitbox：backdrop 报未 hover，
+                        // 内部按下到不了它的关闭 handler（点卡片不误关）；
+                        // 而窗口级文字选择落锚不查 hover，照常工作，
+                        // 按住拖选与背景点击关闭得以共存（不用 stop 截停，
+                        // 否则会连选择落锚一起掐掉）。
                         // 首行右上 X：退出展开（背景点击/ESC 同样退出）。
                         let close_view = view.clone();
                         v_flex()
@@ -391,7 +394,7 @@ impl ExplorerView {
                             .max_h(px(vh * 0.9))
                             .id("preview-scroll")
                             .overflow_y_scroll()
-                            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                            .occlude()
                             .child(
                                 h_flex().justify_end().child(
                                     Button::new("preview-close")
