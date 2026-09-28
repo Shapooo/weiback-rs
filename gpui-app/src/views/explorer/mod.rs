@@ -1,6 +1,7 @@
 //! 内容浏览与处理页：筛选 + 查询 + 卡片网格 + 分页，对标 Tauri 版 `ContentExplorer.tsx`。
 //!
-//! - 进入页面自动按当前筛选查第 1 页；查询按钮沿用当前页码（不强制回 1）。
+//! - 进入页面自动按当前筛选查第 1 页；筛选按钮沿用当前页码（不强制回 1）。
+//! - 筛选字段可折叠（默认折叠），操作行常显：左组筛选/清空，右组批量操作靠右。
 //! - 卡片固定宽度自动换行（列数随窗口宽度自适应），宫格为带常显滚动条的
 //!   `Scrollable` 独立滚动区，底部状态行 + 分页条常显。
 //! - 清空筛选复位（含日期与页码）。
@@ -18,14 +19,14 @@ use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::collapsible::Collapsible;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
-use gpui_kit::component::group_box::GroupBox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::{IndexPath, h_flex, v_flex};
+use gpui_kit::component::{IconName, IndexPath, Sizable as _, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -67,6 +68,8 @@ pub struct ExplorerView {
     date_range: Entity<DatePickerState>,
     fav_only: bool,
     reverse_result: bool,
+    /// 筛选区折叠状态（默认折叠，用户可展开以设置筛选条件）。
+    filters_open: bool,
     pub(crate) cards: Vec<Entity<PostCardView>>,
     pub(crate) total_items: u64,
     pub(crate) page: u32,
@@ -102,6 +105,7 @@ impl ExplorerView {
             date_range: cx.new(|cx| DatePickerState::range(window, cx)),
             fav_only: false,
             reverse_result: false,
+            filters_open: false,
             cards: Vec::new(),
             total_items: 0,
             page: 1,
@@ -599,8 +603,42 @@ impl ExplorerView {
         cx.notify();
     }
 
-    /// 筛选行：用户 + 关键词 + 日期（宽屏两列、窄屏单列）。
-    fn render_filter_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// 筛选区（含折叠触发头）：触发头常显，字段收进 `Collapsible.content`。
+    fn render_filter_section(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let open = self.filters_open;
+        let header = h_flex().w_full().child(
+            Button::new("toggle-filters")
+                .ghost()
+                .xsmall()
+                .icon(if open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label("筛选条件")
+                .on_click(move |_, _, cx: &mut App| {
+                    view.update(cx, |v, cx| {
+                        v.filters_open = !v.filters_open;
+                        cx.notify();
+                    });
+                }),
+        );
+        Collapsible::new()
+            .w_full()
+            .gap_2()
+            .open(open)
+            .child(header)
+            .content(self.render_filter_fields(window, cx))
+            .into_any_element()
+    }
+
+    /// 筛选字段布局（`Collapsible` 的可折叠内容）：
+    /// - 宽屏两行：用户（固定 360，左对齐） + 关键词（`flex_1` 吃掉剩余宽度，
+    ///   长文本最受益）；日期（同用户列等宽 360，不再全屏拉长） + 两个选项
+    ///   右侧 inline 居中，填掉原来的右侧空白。
+    /// - 窄屏单列堆叠：全宽无右侧空白，天然合理。
+    fn render_filter_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let user_field = UserSelector::render_input(&self.selector, cx);
         let user_cell = v_flex()
             .gap_1()
@@ -614,6 +652,33 @@ impl ExplorerView {
             ),
         );
         let range_field = DatePicker::new(&self.date_range).placeholder("选择日期范围");
+        let fav_view = cx.entity();
+        let rev_view = cx.entity();
+        let options = h_flex()
+            .gap_4()
+            .items_center()
+            .child(
+                Checkbox::new("fav-only")
+                    .label("仅看收藏")
+                    .checked(self.fav_only)
+                    .on_click(move |checked, _, cx| {
+                        cx.update_entity(&fav_view, |this, cx| {
+                            this.fav_only = *checked;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Checkbox::new("reverse")
+                    .label("结果逆序")
+                    .checked(self.reverse_result)
+                    .on_click(move |checked, _, cx| {
+                        cx.update_entity(&rev_view, |this, cx| {
+                            this.reverse_result = *checked;
+                            cx.notify();
+                        });
+                    }),
+            );
 
         if is_wide(window) {
             v_flex()
@@ -621,10 +686,17 @@ impl ExplorerView {
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().min_w(px(280.)).child(user_cell))
+                        .items_start()
+                        .child(div().w(px(360.)).flex_none().child(user_cell))
                         .child(div().flex_1().min_w(px(280.)).child(search_field)),
                 )
-                .child(range_field)
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(div().w(px(360.)).flex_none().child(range_field))
+                        .child(div().flex_1().child(options)),
+                )
                 .into_any_element()
         } else {
             v_flex()
@@ -632,15 +704,14 @@ impl ExplorerView {
                 .child(user_cell)
                 .child(search_field)
                 .child(range_field)
+                .child(options)
                 .into_any_element()
         }
     }
 
-    /// 查询开关 + 查询/清空按钮 + 批量操作（后者暂为 stub）。
+    /// 操作行（常显，不随筛选区折叠）：左组筛选动作，右组批量操作靠右边界。
     fn render_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
-        let fav_view = view.clone();
-        let rev_view = view.clone();
         let query_view = view.clone();
         let query_window = window.window_handle();
         let clear_view = view.clone();
@@ -650,43 +721,21 @@ impl ExplorerView {
         let rebackup_window = window.window_handle();
         let missing_view = view.clone();
         let missing_window = window.window_handle();
-        // 本地忙（乐观）或全局有任务在跑时禁用查询。
+        // 本地忙（乐观）或全局有任务在跑时禁用筛选。
         let busy = self.busy || self.monitor.read(cx).is_busy();
-        v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_4()
-                    .child(
-                        Checkbox::new("fav-only")
-                            .label("仅看收藏")
-                            .checked(self.fav_only)
-                            .on_click(move |checked, _, cx| {
-                                cx.update_entity(&fav_view, |this, cx| {
-                                    this.fav_only = *checked;
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                    .child(
-                        Checkbox::new("reverse")
-                            .label("结果逆序")
-                            .checked(self.reverse_result)
-                            .on_click(move |checked, _, cx| {
-                                cx.update_entity(&rev_view, |this, cx| {
-                                    this.reverse_result = *checked;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
-            )
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .justify_between()
+            .items_center()
+            .w_full()
             .child(
                 h_flex()
                     .gap_2()
                     .child(
                         Button::new("query-posts")
                             .primary()
-                            .label(if busy { "查询中…" } else { "查询" })
+                            .label(if busy { "筛选中…" } else { "筛选" })
                             .disabled(busy)
                             .on_click(move |_, _, cx: &mut App| {
                                 // 沿用当前页码，不强制回第 1 页。
@@ -703,11 +752,11 @@ impl ExplorerView {
                             }),
                     ),
             )
-            .child(div().child("对筛选结果进行操作"))
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
+                    .justify_end()
                     .child(
                         Button::new("export-posts")
                             .label("导出为 HTML")
@@ -823,12 +872,10 @@ impl ExplorerView {
 impl Render for ExplorerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = v_flex().gap_4().h_full().child(
-            GroupBox::new().title("查询与批量处理").child(
-                v_flex()
-                    .gap_3()
-                    .child(self.render_filter_bar(window, cx))
-                    .child(self.render_controls(window, cx)),
-            ),
+            v_flex()
+                .gap_3()
+                .child(self.render_filter_section(window, cx))
+                .child(self.render_controls(window, cx)),
         );
         col = col.child(self.render_results(window, cx));
         if self.queried {
