@@ -1,17 +1,17 @@
 //! 全局数据维护页：4 张清理卡片，对标 Tauri 版 `DataManage.tsx`。
 //!
-//! 每张卡片只有标题 + 一个动作按钮（一眼看到重点）：长细节藏进 `?`
+//! 每张卡片只有标题（嵌在框线上） + 一个动作按钮（一眼看到重点）：长细节藏进 `?`
 //! 浮动说明（`Popover`），二次确认与选项收进 `Dialog`（经 `window.open_dialog`）。
 //! 提交长任务（回 `Ok` 即已入队，进度走全局事件泵），成功/失败经
 //! `Notification` 上屏；任一任务进行中时全部按钮禁用（后端同时只允许 1 个长任务）。
 
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
-use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
@@ -100,37 +100,57 @@ impl ManageView {
             .child(detail.to_string())
     }
 
-    /// 卡片通用骨架：标题进外框，正文只剩一行动作（按钮 + `?`）。
+    /// 卡片通用骨架：标题嵌在框线上（fieldset 式，kit `GroupBox` 无此样式故手写，
+    /// 边框取同款 outline 参数），框内只剩一行动作（按钮 + `?`）。
     fn card(&self, spec: &CardSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let wh = window.window_handle();
         let label = self.busy_label(spec.slot, spec.button_label);
         let disabled = self.any_busy(cx);
         let on_open = spec.on_open;
-        GroupBox::new()
-            .outline()
-            .title(spec.title)
+        div()
+            .relative()
+            .w_full()
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
+                div()
+                    .w_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded(cx.theme().radius)
+                    .p_4()
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Button::new(spec.button_id)
-                                .primary()
-                                .w_full()
-                                .label(label)
-                                .disabled(disabled)
-                                .on_click(move |_, window, cx: &mut App| {
-                                    on_open(&view, wh, window, cx);
-                                }),
-                        ),
-                    )
-                    .child(Self::help_popover(
-                        spec.help_id,
-                        spec.help_button_id,
-                        spec.help_detail,
-                    )),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Button::new(spec.button_id)
+                                        .primary()
+                                        .w_full()
+                                        .label(label)
+                                        .disabled(disabled)
+                                        .on_click(move |_, window, cx: &mut App| {
+                                            on_open(&view, wh, window, cx);
+                                        }),
+                                ),
+                            )
+                            .child(Self::help_popover(
+                                spec.help_id,
+                                spec.help_button_id,
+                                spec.help_detail,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(-10.))
+                    .left(px(14.))
+                    .bg(cx.theme().background)
+                    .px_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(spec.title),
             )
             .into_any_element()
     }
