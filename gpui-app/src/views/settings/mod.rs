@@ -4,7 +4,9 @@
 //! - 保存：将表单收集为 `Config` 经 `set_config` 落盘（大配置 `core` 节），成功刷新快照；
 //! - 重置：将表单恢复为上次加载/保存的快照；
 //! - 保存/重置按钮在表单与快照一致（不脏）或保存中时禁用；
-//! - 图片/视频路径行带“选择…”按钮，经 GPUI 原生目录对话框填充（与浏览页导出共用模式）；
+//! - 图片/视频路径行带“选择…”按钮，经 GPUI 原生目录对话框填充（与浏览页导出共用模式）
+//! - 每个输入/下拉都有常驻中文标签（`v_form` + `field`，宽屏两列、窄屏单列），
+//!   `placeholder` 只写默认值提示，不再充当标签；
 //! - 暗色模式开关即时调 `Theme::change` 切换，并经 `set_dark_mode` 持久化到大配置 `ui` 节；
 //! - 后端错误与数字解析错误经 `Notification` 上屏。
 
@@ -13,6 +15,7 @@ use std::time::Duration;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::form::{field, v_form};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
@@ -60,15 +63,15 @@ impl SettingsView {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
         let this = Self {
-            per_html_input: text(window, cx, "每个 HTML 文件包含的微博数，默认 200"),
-            adv_backup_interval: text(window, cx, "备份任务间隔（秒）"),
-            adv_other_interval: text(window, cx, "其他任务间隔（秒）"),
-            adv_fetch_count: text(window, cx, "单次抓取的微博数量"),
-            adv_retry: text(window, cx, "接口重试次数"),
-            adv_timeout: text(window, cx, "接口超时时间（秒）"),
-            adv_pic_path: text(window, cx, "图片保存路径"),
-            adv_video_path: text(window, cx, "视频保存路径"),
-            adv_dev_path: text(window, cx, "开发者模式输出路径"),
+            per_html_input: text(window, cx, "默认 200"),
+            adv_backup_interval: text(window, cx, "默认 3"),
+            adv_other_interval: text(window, cx, "默认 1"),
+            adv_fetch_count: text(window, cx, "默认 20"),
+            adv_retry: text(window, cx, "默认 2"),
+            adv_timeout: text(window, cx, "默认 10"),
+            adv_pic_path: text(window, cx, "点击右侧“选择…”或手动输入"),
+            adv_video_path: text(window, cx, "点击右侧“选择…”或手动输入"),
+            adv_dev_path: text(window, cx, ""),
             quality_select: cx.new(|cx| {
                 SelectState::new(
                     QUALITIES.to_vec(),
@@ -449,78 +452,83 @@ impl SettingsView {
         }
     }
 
-    /// 清晰度下拉 + 每 HTML 微博数。
+    /// 清晰度下拉 + 每 HTML 微博数（标签常驻，宽屏两列、窄屏单列）。
     fn render_numbers(&self, window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
-        if is_wide(window) {
-            h_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(240.))
-                        .child(Select::new(&self.quality_select).w_full()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(240.))
-                        .child(Input::new(&self.per_html_input)),
-                )
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap_3()
-                .child(Select::new(&self.quality_select).w_full())
-                .child(Input::new(&self.per_html_input))
-                .into_any_element()
-        }
+        v_form()
+            .columns(if is_wide(window) { 2 } else { 1 })
+            .child(
+                field()
+                    .label("图片清晰度")
+                    .child(Select::new(&self.quality_select).w_full()),
+            )
+            .child(
+                field()
+                    .label("每个 HTML 文件包含的微博数")
+                    .child(Input::new(&self.per_html_input)),
+            )
+            .into_any_element()
     }
 
-    /// 高级设置：数字两两成行（宽屏）+ 路径选择行 + 开发者路径。
+    /// 高级设置：标签常驻的表单（宽屏两列、窄屏单列）+ 路径选择行。
     fn render_advanced(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let pair = |a: &Entity<InputState>, b: &Entity<InputState>| {
-            h_flex()
-                .gap_3()
-                .child(div().flex_1().child(Input::new(a)))
-                .child(div().flex_1().child(Input::new(b)))
-        };
         let view = cx.entity();
-        let path_row =
-            |input: &Entity<InputState>, field: PathField, id: &'static str| {
+        let path_control =
+            |input: &Entity<InputState>, field_kind: PathField, id: &'static str| {
                 let v = view.clone();
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Input::new(input)))
                     .child(Button::new(id).label("选择…").on_click(
                         move |_, window, cx: &mut App| {
-                            Self::browse_path(&v, field, window.window_handle(), cx);
+                            Self::browse_path(&v, field_kind, window.window_handle(), cx);
                         },
                     ))
             };
-        let pic_row = path_row(&self.adv_pic_path, PathField::Picture, "browse-pic-path");
-        let video_row = path_row(&self.adv_video_path, PathField::Video, "browse-video-path");
-        if is_wide(window) {
-            v_flex()
-                .gap_3()
-                .child(pair(&self.adv_backup_interval, &self.adv_other_interval))
-                .child(pair(&self.adv_fetch_count, &self.adv_retry))
-                .child(pair(&self.adv_timeout, &self.adv_dev_path))
-                .child(pic_row)
-                .child(video_row)
-                .into_any_element()
-        } else {
-            v_flex()
-                .gap_3()
-                .child(Input::new(&self.adv_backup_interval))
-                .child(Input::new(&self.adv_other_interval))
-                .child(Input::new(&self.adv_fetch_count))
-                .child(Input::new(&self.adv_retry))
-                .child(Input::new(&self.adv_timeout))
-                .child(Input::new(&self.adv_dev_path))
-                .child(pic_row)
-                .child(video_row)
-                .into_any_element()
-        }
+        v_form()
+            .columns(if is_wide(window) { 2 } else { 1 })
+            .child(
+                field()
+                    .label("备份任务间隔（秒）")
+                    .child(Input::new(&self.adv_backup_interval)),
+            )
+            .child(
+                field()
+                    .label("其他任务间隔（秒）")
+                    .child(Input::new(&self.adv_other_interval)),
+            )
+            .child(
+                field()
+                    .label("单次抓取的微博数量")
+                    .description("收藏和用户微博接口单次返回的数量")
+                    .child(Input::new(&self.adv_fetch_count)),
+            )
+            .child(
+                field()
+                    .label("接口重试次数")
+                    .child(Input::new(&self.adv_retry)),
+            )
+            .child(
+                field()
+                    .label("接口超时时间（秒）")
+                    .child(Input::new(&self.adv_timeout)),
+            )
+            .child(
+                field()
+                    .label("开发者模式输出路径")
+                    .description("当前版本该项不会被读取和保存")
+                    .child(Input::new(&self.adv_dev_path)),
+            )
+            .child(field().label("图片保存路径").child(path_control(
+                &self.adv_pic_path,
+                PathField::Picture,
+                "browse-pic-path",
+            )))
+            .child(field().label("视频保存路径").child(path_control(
+                &self.adv_video_path,
+                PathField::Video,
+                "browse-video-path",
+            )))
+            .into_any_element()
     }
 
     /// 底部重置 / 保存按钮行：表单不脏或保存中时禁用（对标 Tauri 版 `isChanged`）。
