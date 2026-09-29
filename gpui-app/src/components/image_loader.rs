@@ -113,7 +113,7 @@ fn image_dims(bytes: &[u8]) -> Option<(f32, f32)> {
         .map(|(w, h)| (w as f32, h as f32))
 }
 
-fn kit_format(sniffed: image::ImageFormat) -> Option<ImageFormat> {
+pub(crate) fn kit_format(sniffed: image::ImageFormat) -> Option<ImageFormat> {
     match sniffed {
         image::ImageFormat::Png => Some(ImageFormat::Png),
         image::ImageFormat::Jpeg => Some(ImageFormat::Jpeg),

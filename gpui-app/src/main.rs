@@ -13,6 +13,16 @@ use gpui_kit_assets::AllAssets;
 
 gpui_kit::actions!(weiback, [Quit]);
 
+/// X11 窗口图标 + 应用归组：macOS/Windows 走包与 exe 图标，
+/// `WindowOptions::icon` 仅 X11 生效，其它平台编译掉解码开销。
+#[cfg(target_os = "linux")]
+fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../assets/icons/icon.png");
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|img| std::sync::Arc::new(img.to_rgba8()))
+}
+
 fn main() {
     // 日志等级约定：error=后端/基础设施失败，warn=输入校验失败或未实现功能，
     // info=用户发起的关键操作已提交/完成，debug=状态流转与生命周期。
@@ -73,13 +83,18 @@ fn main() {
         })
         .detach();
 
-        let window_options = gpui_kit::WindowOptions {
+        let mut window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
                 cx,
             )),
             ..Default::default()
         };
+        #[cfg(target_os = "linux")]
+        {
+            window_options.icon = window_icon();
+            window_options.app_id = Some("com.weiback.app".to_string());
+        }
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {

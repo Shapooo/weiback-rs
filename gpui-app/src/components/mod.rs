@@ -1,6 +1,7 @@
 pub mod image_cache;
 pub mod image_loader;
 pub mod lightbox;
+pub mod logo;
 pub mod post_card;
 pub mod rich_text;
 pub mod sidebar;

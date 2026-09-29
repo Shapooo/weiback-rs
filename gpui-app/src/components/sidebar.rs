@@ -3,6 +3,7 @@
 //!（`TaskMonitor::render_sidebar_downloads`，无下载时不占位）.
 
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::h_flex;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
@@ -10,6 +11,7 @@ use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 
 use crate::app::{NavPage, WeibackApp};
+use crate::components::logo::logo;
 
 impl NavPage {
     /// 每个导航项的图标（Lucide 图标集，见 gpui-kit-assets）。
@@ -45,7 +47,15 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
     let mut bar = Sidebar::new("weiback-sidebar")
         .collapsed(app.sidebar_collapsed())
         .w(px(220.))
-        .header(SidebarHeader::new().child(div().font_bold().child("WeiBack-rs")))
+        .header(
+            SidebarHeader::new().child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(logo(20.))
+                    .child(div().font_bold().child("WeiBack-rs")),
+            ),
+        )
         .child(SidebarGroup::new("导航").child(menu));
     // 下载列表回到左侧底部：有下载/排队才占位，平时不画。
     if let Some(downloads) = app.task_monitor().read(cx).render_sidebar_downloads(cx) {

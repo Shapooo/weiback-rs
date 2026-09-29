@@ -9,6 +9,8 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 
+use crate::components::logo::logo;
+
 const PROJECT_URL: &str = "https://github.com/Shapooo/weiback-rs";
 const RELEASES_URL: &str = "https://github.com/Shapooo/weiback-rs/releases";
 
@@ -26,9 +28,9 @@ impl Render for AboutView {
                             GroupBox::new().title("WeiBack").child(
                                 v_flex()
                                     .gap_3()
-                                    .child(
+                                    .child(h_flex().items_center().gap_3().child(logo(48.)).child(
                                         div().child(format!("版本 v{}", env!("CARGO_PKG_VERSION"))),
-                                    )
+                                    ))
                                     .child(div().text_sm().child(
                                         "用于备份微博（Weibo）数据的桌面应用程序，GPUI 原生前端。",
                                     ))
