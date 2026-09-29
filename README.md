@@ -11,9 +11,6 @@
   <a href="https://www.rust-lang.org/">
     <img src="https://img.shields.io/badge/Made%20with-Rust-1f425f.svg" alt="Made with Rust" />
   </a>
-  <a href="https://tauri.app/">
-    <img src="https://img.shields.io/badge/Tauri%202-24C8D8?logo=tauri&logoColor=white" alt="Tauri 2" />
-  </a>
   <a href="https://github.com/Shapooo/weiback-rs">
     <img src="https://img.shields.io/github/stars/Shapooo/weiback-rs.svg?style=social&label=Star&maxAge=2592000" alt="GitHub stars" />
   </a>
@@ -55,9 +52,13 @@ WeiBack 是一款开源的微博（Weibo）数据备份桌面应用，帮助你�
 
 ### 从源码编译
 
-- 克隆或下载本项目到本地
-- 参考 [tauri](https://tauri.app/start/prerequisites/) 安装项目依赖
-- 在项目 `tauri-app` 目录下运行 `yarn tauri build` 构建安装包，生成的安装包位于 `target/release/bundle` 目录下。
+- 安装 Rust 工具链（https://rustup.rs/），克隆本项目到本地
+- 安装系统依赖（GPUI 窗口系统与 JPEG 缩放解码需要）：
+  - Ubuntu/Debian：`sudo apt install -y pkg-config libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev libturbojpeg-dev`
+  - macOS：`brew install pkg-config jpeg-turbo`
+  - Windows：先安装 MSVC 构建工具，再 `choco install cmake nasm -y`
+- 运行 `cargo run -p gpui-app` 启动；或 `cargo build --release -p gpui-app` 构建 release 二进制（`target/release/weiback-gpui`）。
+- 如需构建安装包：`cargo install cargo-packager --version "0.11" --locked`，然后 `cargo packager -p gpui-app -f deb --release`（`deb` 按平台替换为 `nsis` / `dmg`）。
 
 ### 注意
 
@@ -116,7 +117,7 @@ WeiBack 的油猴脚本版本 [WeiBack](https://github.com/Shapooo/WeiBack) 也�
 
 ## 问题排查
 
-- 程序出现问题时，首先查看 `weiback.log` 日志文件排查错误。
+- 程序出现问题时，首先查看终端标准输出中的日志排查错误（可用 `RUST_LOG` 环境变量调整日志级别，例如 `RUST_LOG=debug`）。
 - 通过邮箱联系作者，或提交 Issue。
 
 ------

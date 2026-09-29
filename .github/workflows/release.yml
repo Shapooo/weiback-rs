@@ -24,48 +24,7 @@ jobs:
           draft: true
           token: ${{ secrets.GITHUB_TOKEN }}
 
-  # --- 第二步：编译并上传 Tauri 主程序 ---
-  publish-tauri:
-    needs: create-release
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-latest, ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: lts/*
-
-      - name: install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          # Those targets are only used on macos runners so it's in an `if` to slightly speed up windows and linux builds.
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
-
-      - name: install dependencies (ubuntu only)
-        if: matrix.platform == 'ubuntu-latest'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install frontend dependencies
-        run: yarn install
-        working-directory: ./tauri-app
-
-      - name: Build and upload Tauri app
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: ./tauri-app
-          releaseDraft: true
-          tagName: ${{ github.ref_name }}
-
-  # --- 第三步：GPUI 前端打包（安装包 + 压缩包），与 Tauri 任务并存 ---
+  # --- 第二步：GPUI 前端打包（安装包 + 压缩包） ---
   publish-gpui:
     needs: create-release
     strategy:
@@ -128,7 +87,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # --- 第四步：上传数据库升级工具 (CLI) ---
+  # --- 第三步：上传数据库升级工具 (CLI) ---
   upload-db-upgrade-tool:
     needs: create-release
     strategy:
