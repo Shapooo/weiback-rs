@@ -54,14 +54,17 @@ fn main() {
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
                 let view = cx.new(|cx| app::WeibackApp::new(window, cx));
+                let monitor = view.read(cx).task_monitor();
                 if let Some(rx) = init.event_rx.take() {
                     backend::spawn_event_pump(
                         rx,
-                        view.read(cx).task_monitor(),
+                        monitor.clone(),
                         window.window_handle(),
                         cx,
                     );
                 }
+                // 启动初始同步：开窗时已有进行中任务直接补进状态栏。
+                backend::spawn_initial_sync(init.client.clone(), monitor, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .expect("failed to open window");

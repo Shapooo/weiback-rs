@@ -140,9 +140,6 @@ pub enum BackendCommand {
     GetCurrentTask {
         reply: Reply<Option<Task>>,
     },
-    DrainTaskErrors {
-        reply: Reply<Vec<TaskError>>,
-    },
 }
 
 /// 后端推向 UI 的事件（对标 Tauri 的 `task-updated` / `task-error` / `downloader-status`）。
@@ -277,10 +274,6 @@ impl BackendClient {
     }
     pub async fn get_current_task(&self) -> BackendResult<Option<Task>> {
         self.call(|reply| BackendCommand::GetCurrentTask { reply })
-            .await
-    }
-    pub async fn drain_task_errors(&self) -> BackendResult<Vec<TaskError>> {
-        self.call(|reply| BackendCommand::DrainTaskErrors { reply })
             .await
     }
 }
@@ -442,9 +435,6 @@ async fn actor_loop(
             BackendCommand::GetCurrentTask { reply } => {
                 respond(reply, core.get_current_task().await)
             }
-            BackendCommand::DrainTaskErrors { reply } => {
-                respond(reply, core.get_and_clear_task_errors())
-            }
         }
     }
     info!("backend actor loop exited");
@@ -563,8 +553,30 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
     }
 }
 
+/// 启动初始同步：开窗后拉一次当前任务，有进行中任务才写入 monitor。
+/// 对标 Tauri `useTaskEvents` 的 `getCurrentTaskStatus`，补“开窗时已有任务
+/// 在跑则状态栏空白直到下一个事件”的空窗；终态任务不管（终态通知靠终态
+/// 事件本身，monitor 只保留进行中）。后端未就绪时静默跳过，各视图调用时
+/// 自会按失败上屏。
+pub fn spawn_initial_sync(client: BackendClient, monitor: Entity<TaskMonitor>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let task = client.get_current_task().await.ok().flatten();
+        cx.update(|cx| {
+            if let Some(t) = task
+                && matches!(t.status, TaskStatus::InProgress)
+            {
+                monitor.update(cx, |m, cx| {
+                    m.on_task_updated(t);
+                    cx.notify();
+                });
+            }
+        });
+    })
+    .detach();
+}
+
 /// 把事件泵回 UI 线程（GPUI 前台 executor，无需 `Send`），在 `Window` 上下文里处理。
-/// 在 `open_window` 回调里调用一次即可；`monitor` 负责任务条状态。
+/// 在 `open_window` 回调里调用一次即可；`monitor` 负责状态栏状态。
 pub fn spawn_event_pump(
     rx: UnboundedReceiver<BackendEvent>,
     monitor: Entity<TaskMonitor>,
