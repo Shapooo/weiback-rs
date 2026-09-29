@@ -110,6 +110,14 @@ impl WeibackApp {
         if self.current != page {
             self.current = page;
             debug!("navigate to {} ({})", page.title(), page.route());
+            if page == NavPage::Explorer {
+                // GPUI 视图常驻内存，构造时不再自动查询：首次进内容浏览页才查
+                // 第 1 页，避免启动即在后台拉起整页图片（查询 → 建卡 →
+                // `AsyncImage::new` 起拉取）造成卡顿。
+                let handle = self.window_handle;
+                let view = self.explorer.clone();
+                ExplorerView::ensure_first_query(&view, handle, cx);
+            }
             if page == NavPage::User {
                 // GPUI 视图常驻内存，切换显示不会重建：进用户页主动重查，
                 // 对标 Tauri 版 `User.tsx` 进页 `checkLoginState`。

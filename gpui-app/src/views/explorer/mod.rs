@@ -1,6 +1,8 @@
 //! 内容浏览与处理页：筛选 + 查询 + 卡片网格 + 分页，对标 Tauri 版 `ContentExplorer.tsx`。
 //!
-//! - 进入页面自动按当前筛选查第 1 页；筛选按钮沿用当前页码（不强制回 1）。
+//! - 首次进入页面时自动按当前筛选查第 1 页（由 `WeibackApp::navigate` 经
+//!   `ensure_first_query` 触发；构造时不查，避免启动即拉图卡顿，见阶段 5 排查）；
+//!   筛选按钮沿用当前页码（不强制回 1）。
 //! - 筛选字段可折叠（默认折叠），操作行常显：左组筛选/清空，右组批量操作靠右。
 //! - 卡片固定宽度自动换行（列数随窗口宽度自适应），宫格为带常显滚动条的
 //!   `Scrollable` 独立滚动区，底部状态行 + 分页条常显。
@@ -158,17 +160,30 @@ impl ExplorerView {
         ));
         this._subs
             .push(cx.observe(&monitor, |_, _, cx| cx.notify()));
-        // 进入页面自动展示第 1 页（默认空筛选）。
-        let wh = window.window_handle();
-        cx.spawn(async move |weak, cx| {
-            cx.update(|cx| {
-                if let Some(view) = weak.upgrade() {
-                    execute_query(view, CollectedFilters::default(), 1, wh, cx);
-                }
-            });
-        })
-        .detach();
+        // 首查延迟到首次进入页面（`ensure_first_query`，由 `WeibackApp::navigate`
+        // 触发）：构造时即查会在启动页（在线备份）后台拉起整页图片
+        // （查询 → 建卡 → `AsyncImage::new` 直接起拉取），造成启动卡顿。
         this
+    }
+
+    /// 首次进入页面时查第 1 页（由 `WeibackApp::navigate` 调用；常驻内存，
+    /// 进页不重建，后续进页沿用已查结果，用户可手动点筛选重查）。
+    /// 注意：只能以 `&Entity` + `&mut App` 调用，不能包在 `view.update` 里调
+    /// （`run_query` 内部要 `read`/`update` 该 Entity，嵌套进 `update` 的可写
+    /// 借用会 panic：cannot read while already being updated）。
+    pub(crate) fn ensure_first_query(
+        view: &Entity<Self>,
+        window_handle: gpui_kit::AnyWindowHandle,
+        cx: &mut App,
+    ) {
+        let (queried, busy) = {
+            let v = view.read(cx);
+            (v.queried, v.busy)
+        };
+        if queried || busy {
+            return;
+        }
+        Self::run_query(view, 1, window_handle, cx);
     }
 
     /// 从表单组装筛选。用户已在选择器内同步解析，失败直接返回错误信息。
