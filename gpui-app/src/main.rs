@@ -1,5 +1,6 @@
 mod app;
 mod backend;
+mod close_guard;
 mod components;
 mod config;
 mod views;
@@ -9,6 +10,8 @@ use gpui_kit::component::Root;
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::theme::Theme;
 use gpui_kit_assets::AllAssets;
+
+gpui_kit::actions!(weiback, [Quit]);
 
 fn main() {
     // 日志等级约定：error=后端/基础设施失败，warn=输入校验失败或未实现功能，
@@ -41,8 +44,35 @@ fn main() {
             backend::BackendStatus::Uninitialized => {}
         }
 
-        // TODO(阶段 4)：任务/下载中关闭确认。gpui-pre 无窗口关闭 veto API
-        //（点 X 直接关进程，做不了 Tauri 版 `onCloseRequested` 拦截），待框架支持。
+        // 关闭拦截：空闲直接退，有 pending 任务/下载先弹确认框
+        //（对标 Tauri 版 `App.tsx` 的 `onCloseRequested`）。
+        cx.bind_keys([
+            #[cfg(target_os = "macos")]
+            gpui_kit::KeyBinding::new("cmd-q", Quit, None),
+            #[cfg(not(target_os = "macos"))]
+            gpui_kit::KeyBinding::new("alt-f4", Quit, None),
+        ]);
+        cx.on_action(|_: &Quit, cx: &mut gpui_kit::App| {
+            let pending = cx
+                .try_global::<close_guard::CloseGuard>()
+                .is_some_and(|g| g.has_pending(cx));
+            if !pending {
+                cx.quit();
+            } else if let Some(handle) = cx.active_window() {
+                let _ = handle.update(cx, |_, window, cx| {
+                    close_guard::open_close_confirm(window, cx);
+                });
+            }
+        });
+
+        // 单窗口：最后一个窗口关闭即退出（有 pending 时前面已被 veto 拦下）。
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
         let window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
@@ -53,17 +83,21 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
-                let view = cx.new(|cx| {
-                    app::WeibackApp::new(window, cx, init.status.clone())
-                });
+                let view = cx.new(|cx| app::WeibackApp::new(window, cx, init.status.clone()));
                 let monitor = view.read(cx).task_monitor();
+                // 关闭 veto：同步判 pending，忙则弹框并返回 false（同步回调内不能 await）。
+                close_guard::init_close_guard(cx, monitor.clone());
+                window.on_window_should_close(cx, |window, cx| {
+                    let pending =
+                        cx.read_global(|g: &close_guard::CloseGuard, cx| g.has_pending(cx));
+                    if !pending {
+                        return true;
+                    }
+                    close_guard::open_close_confirm(window, cx);
+                    false
+                });
                 if let Some(rx) = init.event_rx.take() {
-                    backend::spawn_event_pump(
-                        rx,
-                        monitor.clone(),
-                        window.window_handle(),
-                        cx,
-                    );
+                    backend::spawn_event_pump(rx, monitor.clone(), window.window_handle(), cx);
                 }
                 // 启动初始同步：开窗时已有进行中任务直接补进状态栏。
                 backend::spawn_initial_sync(init.client.clone(), monitor.clone(), cx);
