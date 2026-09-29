@@ -33,3 +33,7 @@ image = { workspace = true }
 
 anyhow = { workspace = true }
 lru = "0.18"
+
+[build-dependencies]
+# 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe（其它平台空转）。
+winresource = "0.1"
