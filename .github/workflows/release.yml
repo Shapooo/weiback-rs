@@ -65,7 +65,70 @@ jobs:
           releaseDraft: true
           tagName: ${{ github.ref_name }}
 
-  # --- 第三步：上传数据库升级工具 (CLI) ---
+  # --- 第三步：GPUI 前端打包（安装包 + 压缩包），与 Tauri 任务并存 ---
+  publish-gpui:
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            packager-format: deb
+          - os: windows-latest
+            packager-format: nsis
+          - os: macos-latest
+            packager-format: dmg
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: install dependencies (ubuntu only)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev pkg-config
+
+      - name: install NSIS (windows only, if missing)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y }
+
+      - name: install cargo-packager
+        run: cargo install cargo-packager --version "0.11" --locked
+
+      - name: build weiback-gpui
+        run: cargo build --release -p gpui-app
+
+      - name: package installer
+        run: cargo packager -p gpui-app -f ${{ matrix.packager-format }} --release -o "${{ github.workspace }}/dist"
+
+      - name: archive binary (unix fallback)
+        if: matrix.os != 'windows-latest'
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          tar -czf "dist/weiback-gpui-${{ github.ref_name }}-${target}.tar.gz" -C target/release weiback-gpui
+
+      - name: archive binary (windows fallback)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $target = (rustc -vV | Select-String '^host:').ToString().Split(' ')[1]
+          Compress-Archive -Path target/release/weiback-gpui.exe -DestinationPath "dist/weiback-gpui-${{ github.ref_name }}-${target}.zip"
+
+      - name: upload to draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          draft: true
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # --- 第四步：上传数据库升级工具 (CLI) ---
   upload-db-upgrade-tool:
     needs: create-release
     strategy:

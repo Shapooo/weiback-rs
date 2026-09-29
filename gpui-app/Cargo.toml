@@ -37,3 +37,42 @@ lru = "0.18"
 [build-dependencies]
 # 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe（其它平台空转）。
 winresource = "0.1"
+
+# 打包配置（cargo-packager，Tauri bundler 的独立发行版）。
+# 版本号/二进制名默认取本包 Cargo 信息，无需手写同步。
+# 本地验证：cargo build --release -p gpui-app && cargo packager -p gpui-app -f deb --release -o "$PWD/dist"
+[package.metadata.packager]
+productName = "WeiBack"
+identifier = "com.weiback.app"
+description = "备份微博（Weibo）数据的桌面应用"
+homepage = "https://github.com/Shapooo/weiback-rs"
+category = "Utility"
+icons = [
+  "assets/icons/32x32.png",
+  "assets/icons/64x64.png",
+  "assets/icons/128x128.png",
+  "assets/icons/128x128@2x.png",
+  "assets/icons/icon.png",
+  "assets/icons/icon.icns",
+  "assets/icons/icon.ico",
+]
+
+[[package.metadata.packager.binaries]]
+path = "weiback-gpui"
+main = true
+
+[package.metadata.packager.linux]
+generateDesktopEntry = true
+
+[package.metadata.packager.deb]
+section = "utils"
+packageName = "weiback-gpui"
+
+[package.metadata.packager.dmg]
+windowSize = { width = 660, height = 400 }
+
+[package.metadata.packager.nsis]
+installerIcon = "assets/icons/icon.ico"
+installMode = "currentUser"
+languages = ["SimpChinese", "English"]
+displayLanguageSelector = true

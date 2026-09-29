@@ -23,3 +23,7 @@ tauri-app/src-tauri/gen/schemas
 **/node_modules/
 
 tauri-app/dist
+
+# cargo-packager 输出（GPUI 安装包/压缩包）与暂存目录
+/dist/
+/gpui-app/dist/
