@@ -31,7 +31,7 @@ use weiback::core::{
 use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener};
 use weiback::models::User;
 
-use crate::components::task_monitor::TaskMonitor;
+use crate::components::task_monitor::{FADE_TICK, TaskMonitor};
 use crate::config as app_config;
 
 /// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
@@ -571,6 +571,24 @@ pub fn spawn_initial_sync(client: BackendClient, monitor: Entity<TaskMonitor>, c
                 });
             }
         });
+    })
+    .detach();
+}
+
+/// 完成行淡出 ticker：`TaskMonitor::tick_fade` 按年龄推进 opacity，
+/// 只有存在 fading 行时才 notify，平时每次 tick 只是空转等待。
+pub fn spawn_fade_ticker(monitor: Entity<TaskMonitor>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(FADE_TICK).await;
+            cx.update(|cx| {
+                monitor.update(cx, |m, cx| {
+                    if m.tick_fade() {
+                        cx.notify();
+                    }
+                });
+            });
+        }
     })
     .detach();
 }

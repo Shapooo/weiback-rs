@@ -1,9 +1,10 @@
 //! 侧边栏导航：使用 gpui-kit 自带的 `Sidebar` 组件族。
-//! 点击菜单项切换 `WeibackApp` 的当前页面。
+//! 点击菜单项切换 `WeibackApp` 的当前页面；底部 footer 常驻下载列表
+//!（`TaskMonitor::render_sidebar_downloads`，无下载时不占位）.
 
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::sidebar::{
-    Sidebar, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+    Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
@@ -41,9 +42,14 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
             })
     }));
 
-    Sidebar::new("weiback-sidebar")
+    let mut bar = Sidebar::new("weiback-sidebar")
         .collapsed(app.sidebar_collapsed())
         .w(px(220.))
         .header(SidebarHeader::new().child(div().font_bold().child("WeiBack-rs")))
-        .child(SidebarGroup::new("导航").child(menu))
+        .child(SidebarGroup::new("导航").child(menu));
+    // 下载列表回到左侧底部：有下载/排队才占位，平时不画。
+    if let Some(downloads) = app.task_monitor().read(cx).render_sidebar_downloads(cx) {
+        bar = bar.footer(SidebarFooter::new().child(downloads));
+    }
+    bar
 }

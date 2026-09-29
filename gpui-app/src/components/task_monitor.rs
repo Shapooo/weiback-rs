@@ -1,31 +1,63 @@
-//! 全局任务条：进行中任务的进度 + 下载器状态，忙时显示在内容区顶部。
+//! 全局任务状态：进行中任务 + 下载器各图片项（等待/下载中/完成三态）。
 //!
 //! 自包含 Entity：事件泵把 [`BackendEvent`](crate::backend::BackendEvent)
 //! 写进来（[`on_task_updated`](Self::on_task_updated) /
-//! [`on_downloader_status`](Self::on_downloader_status)），`render` 只读。
-//! 各页用 [`is_busy`](Self::is_busy) 决定是否禁用按钮（订阅后自动重渲染）。
+//! [`on_downloader_status`](Self::on_downloader_status)），自己不渲染。
+//! 后端只给快照（`active_downloads` + `queue_length`），条目级的三态与
+//! 完成淡出由这里对前后两次快照做差分来维护。
+//!
+//! 消费方：
+//! - 状态栏（`WeibackApp::render_status_bar`）：中央进度环 + 右侧计数；
+//! - 侧边栏 footer（`render_sidebar`）：下载列表 Status 风 `Marker` 行；
+//! - 各页 [`is_busy`](Self::is_busy) 禁按钮，关闭拦截 [`has_pending`](Self::has_pending)。
 
-use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{h_flex, v_flex};
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::marker::{Marker, MarkerContent, MarkerIcon};
+use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_kit_assets::IconName;
 use tracing::debug;
 use weiback::core::Task;
 use weiback::core::task_manager::TaskStatus;
 use weiback::media_downloader::DownloaderStatus;
 
+/// 侧边栏下载列表最多保留行数（下载中全留，完成行只留最新的若干）。
+const MAX_SIDEBAR_ROWS: usize = 6;
+/// 完成行留存：成功色常亮 [`FADE_HOLD`] 后线性淡出，淡完由 [`TaskMonitor::tick_fade`] 移除。
+const FADE_TOTAL: Duration = Duration::from_secs(4);
+const FADE_HOLD: Duration = Duration::from_secs(1);
+/// 淡出 ticker 步长（`backend::spawn_fade_ticker` 用）。
+pub(crate) const FADE_TICK: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DownloadState {
+    Downloading,
+    Done,
+}
+
+struct DownloadItem {
+    url: String,
+    state: DownloadState,
+    completed_at: Option<Instant>,
+}
+
 pub struct TaskMonitor {
     task: Option<Task>,
-    downloader: DownloaderStatus,
+    queue_length: usize,
+    /// 新条目 append 在尾；完成行原位淡出，不重排。
+    downloads: Vec<DownloadItem>,
 }
 
 impl TaskMonitor {
     pub fn new() -> Self {
         Self {
             task: None,
-            downloader: DownloaderStatus {
-                active_downloads: Vec::new(),
-                queue_length: 0,
-            },
+            queue_length: 0,
+            downloads: Vec::new(),
         }
     }
 
@@ -37,13 +69,60 @@ impl TaskMonitor {
         self.task = Some(task);
     }
 
-    /// 终态（完成/失败）后藏起进度条。
+    /// 终态（完成/失败）后藏起进度；下载器的完成淡出不受影响，继续走完。
     pub fn clear_task(&mut self) {
         self.task = None;
     }
 
+    /// 快照差分出条目三态：新进 active 的标下载中（已完成的同 URL 会翻回
+    /// 下载中，同一资源可被重复下载），掉出 active 的标完成并记时；
+    /// 完成行只留最新的若干，优先丢最旧的。
     pub fn on_downloader_status(&mut self, status: DownloaderStatus) {
-        self.downloader = status;
+        for url in &status.active_downloads {
+            match self.downloads.iter_mut().find(|d| d.url == *url) {
+                Some(item) => {
+                    item.state = DownloadState::Downloading;
+                    item.completed_at = None;
+                }
+                None => self.downloads.push(DownloadItem {
+                    url: url.clone(),
+                    state: DownloadState::Downloading,
+                    completed_at: None,
+                }),
+            }
+        }
+        let now = Instant::now();
+        for item in self.downloads.iter_mut() {
+            if item.state == DownloadState::Downloading
+                && !status.active_downloads.contains(&item.url)
+            {
+                item.state = DownloadState::Done;
+                item.completed_at = Some(now);
+            }
+        }
+        self.queue_length = status.queue_length;
+        let downloading = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Downloading)
+            .count();
+        let excess = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Done)
+            .count()
+            .saturating_sub(MAX_SIDEBAR_ROWS.saturating_sub(downloading));
+        if excess > 0 {
+            let mut dropped = 0;
+            self.downloads.retain(|d| {
+                if d.state == DownloadState::Done && dropped < excess {
+                    dropped += 1;
+                    false
+                } else {
+                    true
+                }
+            });
+        }
     }
 
     /// 是否有进行中的任务（各页禁用按钮用）。
@@ -54,7 +133,32 @@ impl TaskMonitor {
         )
     }
 
-    fn render_task(&self) -> Option<AnyElement> {
+    /// 是否有未完成工作：进行中任务、下载中条目或排队（关闭拦截用，
+    /// 对标 Tauri 版 `App.tsx` 的 `hasRunning`；淡出中的完成行不算）。
+    pub fn has_pending(&self) -> bool {
+        self.is_busy()
+            || self
+                .downloads
+                .iter()
+                .any(|d| d.state == DownloadState::Downloading)
+            || self.queue_length > 0
+    }
+
+    /// 淡出推进：移除淡完的完成行；返回 true 表示刚删过行或还有 fading 行
+    ///（调用方 notify 重渲染以推进下一帧，无事时不打扰 UI 线程）。
+    pub fn tick_fade(&mut self) -> bool {
+        let now = Instant::now();
+        let before = self.downloads.len();
+        self.downloads.retain(|d| match d.completed_at {
+            Some(t) => now.duration_since(t) < FADE_TOTAL,
+            None => true,
+        });
+        self.downloads.len() != before || self.downloads.iter().any(|d| d.completed_at.is_some())
+    }
+
+    /// 状态栏中央：小进度环 + 任务描述；无进行中任务时 `None`。
+    /// 对标 story StatusBar Application 节（`ProgressCircle` + 文案）。
+    pub fn render_task_center(&self) -> Option<AnyElement> {
         let task = self.task.as_ref()?;
         if !matches!(task.status, TaskStatus::InProgress) {
             return None;
@@ -65,79 +169,122 @@ impl TaskMonitor {
             0.0
         };
         Some(
-            v_flex()
-                .gap_1()
-                .child(div().text_sm().child(task.description.clone()))
+            h_flex()
+                .items_center()
+                .gap_2()
                 .child(
-                    Progress::new("global-task-progress")
-                        .value(pct)
+                    ProgressCircle::new("task-progress-circle")
+                        .xsmall()
                         .loading(task.total == 0)
-                        .w_full(),
+                        .value(pct),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!("{} / {}", task.progress, task.total)),
-                )
+                .child(div().min_w_0().truncate().child(task.description.clone()))
                 .into_any_element(),
         )
     }
 
-    fn render_downloader(&self) -> Option<AnyElement> {
-        let active = !self.downloader.active_downloads.is_empty();
-        if !active && self.downloader.queue_length == 0 {
+    /// 状态栏右侧：任务计数 `x / y`；无任务时退为下载概要；无事时 `None`。
+    pub fn render_task_right(&self) -> Option<AnyElement> {
+        if let Some(task) = self.task.as_ref()
+            && matches!(task.status, TaskStatus::InProgress)
+        {
+            let text = if task.total > 0 {
+                format!("{} / {}", task.progress, task.total)
+            } else {
+                format!("{}", task.progress)
+            };
+            return Some(div().child(text).into_any_element());
+        }
+        let active = self
+            .downloads
+            .iter()
+            .filter(|d| d.state == DownloadState::Downloading)
+            .count();
+        if active > 0 || self.queue_length > 0 {
+            return Some(
+                div()
+                    .child(format!("下载中 {active} · 队列 {}", self.queue_length))
+                    .into_any_element(),
+            );
+        }
+        None
+    }
+
+    /// 侧边栏 footer：下载列表 Status 风 `Marker` 行（一行一条 id，
+    /// 宽度不够省略，hover 看全串）；新条目在下方加入，完成行原位淡出；
+    /// 另有排队概要行；全空时 `None`（调用方直接不画 footer）。
+    pub fn render_sidebar_downloads(&self, cx: &App) -> Option<AnyElement> {
+        if self.downloads.is_empty() && self.queue_length == 0 {
             return None;
         }
-        let mut col = v_flex()
-            .gap_1()
-            .child(div().text_sm().child("媒体资源下载"));
-        for url in &self.downloader.active_downloads {
-            col = col.child(div().text_sm().child(format_url(url)));
+        let mut col = v_flex().gap_1().w_full().child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("媒体下载"),
+        );
+        for (i, item) in self.downloads.iter().enumerate() {
+            let full = item.url.clone();
+            let icon = match item.state {
+                DownloadState::Downloading => MarkerIcon::new().child(Spinner::new().xsmall()),
+                DownloadState::Done => {
+                    MarkerIcon::new().child(Icon::new(IconName::CircleCheck).xsmall())
+                }
+            };
+            let mut marker = Marker::new().text_xs().icon(icon).content(
+                MarkerContent::new().flex_1().min_w_0().child(
+                    div()
+                        .id(format!("sidebar-dl-{i}"))
+                        .w_full()
+                        .truncate()
+                        .child(media_id(&item.url).to_owned())
+                        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx)),
+                ),
+            );
+            if item.state == DownloadState::Done {
+                marker = marker
+                    .text_color(cx.theme().success)
+                    .opacity(fade_opacity(item.completed_at));
+            }
+            col = col.child(marker);
         }
-        if self.downloader.queue_length > 0 {
+        if self.queue_length > 0 {
             col = col.child(
-                div()
-                    .text_sm()
-                    .child(format!("队列 {}", self.downloader.queue_length)),
+                Marker::new()
+                    .text_xs()
+                    .icon(MarkerIcon::new().child(Icon::new(IconName::Hourglass).xsmall()))
+                    .content(
+                        MarkerContent::new().child(format!("等待中 · 队列 {}", self.queue_length)),
+                    ),
             );
         }
         Some(col.into_any_element())
     }
 }
 
-/// 对标 Tauri 版：过长 URL 只留首尾各 20 字符。
-fn format_url(url: &str) -> String {
-    if url.chars().count() <= 45 {
-        return url.to_string();
+/// 完成行不透明度：常亮 [`FADE_HOLD`] 后线性淡到 0（配合 `tick_fade` 逐帧推进）。
+fn fade_opacity(completed_at: Option<Instant>) -> f32 {
+    let Some(t) = completed_at else {
+        return 1.0;
+    };
+    let age = t.elapsed();
+    if age < FADE_HOLD {
+        1.0
+    } else if FADE_TOTAL <= FADE_HOLD {
+        0.0
+    } else {
+        (1.0 - (age - FADE_HOLD).as_secs_f32() / (FADE_TOTAL - FADE_HOLD).as_secs_f32())
+            .clamp(0.0, 1.0)
     }
-    let head: String = url.chars().take(20).collect();
-    let tail: String = url
-        .chars()
-        .rev()
-        .take(20)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{head}...{tail}")
 }
 
-impl Render for TaskMonitor {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = h_flex().gap_4().items_start().w_full();
-        let mut any = false;
-        if let Some(el) = self.render_task() {
-            any = true;
-            col = col.child(div().flex_1().min_w_0().child(el));
-        }
-        if let Some(el) = self.render_downloader() {
-            any = true;
-            col = col.child(div().flex_1().min_w_0().child(el));
-        }
-        if any {
-            col.into_any_element()
-        } else {
-            div().into_any_element()
-        }
+/// 下载 URL 取“图片 id”：最后一段路径（去 query/fragment）；取不到用全串兜底。
+/// 显示侧按宽度省略（一行一条），hover 看全串。
+fn media_id(url: &str) -> &str {
+    let end = url.split('?').next().unwrap_or(url);
+    let end = end.split('#').next().unwrap_or(end);
+    match end.rsplit('/').next().filter(|s| !s.is_empty()) {
+        Some(id) => id,
+        None => url,
     }
 }

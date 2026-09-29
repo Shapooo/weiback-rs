@@ -2,9 +2,13 @@
 //! 各页面的输入框、选项等状态由各视图 Entity 自己持有（见 `views/`）。
 
 use gpui_kit::component::sidebar::SidebarToggleButton;
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::status_bar::StatusBar;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
+use gpui_kit_assets::IconName;
 use tracing::debug;
+
+use crate::backend::BackendStatus;
 
 use crate::components::sidebar::render_sidebar;
 use crate::components::task_monitor::TaskMonitor;
@@ -79,6 +83,8 @@ pub struct WeibackApp {
     sidebar_collapsed: bool,
     /// 主窗口句柄：导航切换等无 `Window` 上下文处经它回前景（如用户页重查的通知）。
     window_handle: AnyWindowHandle,
+    /// 后端启停状态：状态栏左侧常驻显示（`main.rs` 初始化时传入）。
+    backend_status: BackendStatus,
     monitor: Entity<TaskMonitor>,
     online_backup: Entity<OnlineBackupView>,
     explorer: Entity<ExplorerView>,
@@ -89,13 +95,14 @@ pub struct WeibackApp {
 }
 
 impl WeibackApp {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend_status: BackendStatus) -> Self {
         debug!("WeibackApp created, route=/online-backup");
         let monitor = cx.new(|_| TaskMonitor::new());
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
             window_handle: window.window_handle(),
+            backend_status,
             monitor: monitor.clone(),
             online_backup: cx.new(|cx| OnlineBackupView::new(window, cx, monitor.clone())),
             explorer: cx.new(|cx| ExplorerView::new(window, cx, monitor.clone())),
@@ -140,6 +147,42 @@ impl WeibackApp {
     pub fn task_monitor(&self) -> Entity<TaskMonitor> {
         self.monitor.clone()
     }
+
+    /// 底部窄状态栏（对标 story StatusBar Application 节）：
+    /// 左 = 后端状态，中 = 任务进度环 + 描述，右 = 计数 / 下载概要；常驻不断行。
+    fn render_status_bar(&self, cx: &App) -> impl IntoElement {
+        let monitor = self.monitor.read(cx);
+        let mut bar = StatusBar::new()
+            .w_full()
+            .left(self.render_backend_state(cx));
+        if let Some(center) = monitor.render_task_center() {
+            bar = bar.child(center);
+        }
+        if let Some(right) = monitor.render_task_right() {
+            bar = bar.right(right);
+        }
+        bar.into_any_element()
+    }
+
+    /// 状态栏左侧：后端连接状态（Application 节的 Connected 位）。
+    fn render_backend_state(&self, cx: &App) -> AnyElement {
+        let row = h_flex().items_center().gap_1();
+        match &self.backend_status {
+            BackendStatus::Running { .. } => row
+                .child(Icon::new(IconName::Check).xsmall())
+                .child("已连接")
+                .into_any_element(),
+            BackendStatus::Error { .. } => row
+                .text_color(cx.theme().danger)
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child("后端异常")
+                .into_any_element(),
+            BackendStatus::Uninitialized => row
+                .child(Icon::new(IconName::Hourglass).xsmall())
+                .child("未就绪")
+                .into_any_element(),
+        }
+    }
 }
 
 impl Render for WeibackApp {
@@ -173,15 +216,15 @@ impl Render for WeibackApp {
                             )
                             .child(div().text_xl().font_bold().child(current.page_title())),
                     )
-                    .child(self.monitor.clone().into_any_element())
-                    .child(match current {
+                    .child(div().flex_1().min_h_0().child(match current {
                         NavPage::OnlineBackup => self.online_backup.clone().into_any_element(),
                         NavPage::Explorer => self.explorer.clone().into_any_element(),
                         NavPage::Manage => self.manage.clone().into_any_element(),
                         NavPage::User => self.user.clone().into_any_element(),
                         NavPage::Settings => self.settings.clone().into_any_element(),
                         NavPage::About => self.about.clone().into_any_element(),
-                    }),
+                    }))
+                    .child(self.render_status_bar(cx)),
             )
     }
 }

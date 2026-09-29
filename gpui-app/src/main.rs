@@ -53,7 +53,9 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
-                let view = cx.new(|cx| app::WeibackApp::new(window, cx));
+                let view = cx.new(|cx| {
+                    app::WeibackApp::new(window, cx, init.status.clone())
+                });
                 let monitor = view.read(cx).task_monitor();
                 if let Some(rx) = init.event_rx.take() {
                     backend::spawn_event_pump(
@@ -64,7 +66,9 @@ fn main() {
                     );
                 }
                 // 启动初始同步：开窗时已有进行中任务直接补进状态栏。
-                backend::spawn_initial_sync(init.client.clone(), monitor, cx);
+                backend::spawn_initial_sync(init.client.clone(), monitor.clone(), cx);
+                // 完成行淡出：定时推进 opacity 并重渲染（无 fading 行时空转）。
+                backend::spawn_fade_ticker(monitor, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .expect("failed to open window");
