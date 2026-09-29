@@ -1,10 +1,10 @@
 //! 侧边栏导航：使用 gpui-kit 自带的 `Sidebar` 组件族。
-//! 点击菜单项切换页面（雏形：终端打印，不调后端）。
+//! 点击菜单项切换 `WeibackApp` 的当前页面。
 
+use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::sidebar::{
-    Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
+    Sidebar, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
-use gpui_kit::component::{ActiveTheme as _, StyledExt as _, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 
@@ -46,17 +46,4 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
         .w(px(220.))
         .header(SidebarHeader::new().child(div().font_bold().child("WeiBack-rs")))
         .child(SidebarGroup::new("导航").child(menu))
-        .footer(
-            SidebarFooter::new().child(
-                v_flex()
-                    .gap_1()
-                    .child(div().text_xs().child("UI 雏形"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("未连接后端"),
-                    ),
-            ),
-        )
 }
