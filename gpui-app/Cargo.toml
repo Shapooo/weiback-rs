@@ -23,6 +23,8 @@ tracing-subscriber = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
+dirs = { workspace = true }
 regex = { workspace = true }
 chrono = { workspace = true }
 

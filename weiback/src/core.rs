@@ -16,8 +16,9 @@ pub mod task_handler;
 pub mod task_manager;
 
 use bytes::Bytes;
+use std::path::PathBuf;
 use std::sync::{
-    Arc,
+    Arc, RwLock,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::spawn;
@@ -28,7 +29,7 @@ use weibosdk_rs::{ApiClient as SdkApiClient, api_client::LoginState, session::Se
 use crate::api::DefaultApiClient;
 #[cfg(feature = "dev-mode")]
 use crate::api::DevApiClient;
-use crate::config::get_config;
+use crate::config::Config;
 use crate::error::Result;
 use crate::exporter::ExporterImpl;
 use crate::media_downloader::MediaDownloaderHandle;
@@ -77,19 +78,48 @@ pub struct Core {
     task_handler: Arc<TH>,
     task_manager: Arc<TaskManager>,
     sdk_api_client: Arc<CurrentSdkApiClient>,
+    config: Arc<RwLock<Config>>,
 }
 
 impl Core {
     /// Creates a new `Core` instance.
     ///
     /// This is an internal constructor used by `CoreBuilder`.
-    pub(crate) fn new(task_handler: TH, sdk_api_client: Arc<CurrentSdkApiClient>) -> Result<Self> {
+    /// The backend [`Config`] is injected by the frontend; this crate
+    /// performs no config file I/O itself.
+    pub(crate) fn new(
+        task_handler: TH,
+        sdk_api_client: Arc<CurrentSdkApiClient>,
+        config: Arc<RwLock<Config>>,
+    ) -> Result<Self> {
         Ok(Self {
             next_task_id: AtomicU64::new(1),
             task_handler: Arc::new(task_handler),
             task_manager: Arc::new(TaskManager::new()),
             sdk_api_client,
+            config,
         })
+    }
+
+    /// Returns a snapshot of the current backend configuration.
+    pub fn config_snapshot(&self) -> Result<Config> {
+        Ok(self.config.read()?.clone())
+    }
+
+    /// Returns the currently configured session file path.
+    pub fn session_path(&self) -> Result<PathBuf> {
+        Ok(self.config.read()?.session_path.clone())
+    }
+
+    /// Replaces the in-memory backend configuration.
+    ///
+    /// Takes effect for subsequently created tasks and logins. A change of
+    /// `db_path` does not reopen the database; a change of `session_path`
+    /// applies to the next login/session restore. Restart the app to fully
+    /// apply path changes.
+    pub fn apply_config(&self, config: Config) -> Result<()> {
+        *self.config.write()? = config;
+        Ok(())
     }
 
     /// Retrieves the status of the currently active long-running task.
@@ -176,11 +206,7 @@ impl Core {
                     .await
                     .inspect_err(|e| error!("SDK login failed: {e}"))?;
                 info!("Login successful.");
-                let session_path = get_config()
-                    .read()
-                    .expect("config lock failed")
-                    .session_path
-                    .clone();
+                let session_path = self.session_path()?;
                 let session = self.sdk_api_client.session().inspect_err(|e| {
                     error!("get session after login failed: {e}");
                 })?;
@@ -243,7 +269,7 @@ impl Core {
     ///
     /// Useful for persisting login across application restarts.
     pub async fn login_with_session(&self) -> Result<()> {
-        let session_path = get_config().read()?.session_path.clone();
+        let session_path = self.session_path()?;
         if let Ok(session) = Session::load(session_path.as_path()) {
             let api_client = self.sdk_api_client.clone();
             if let Err(e) = api_client.login_with_session(session).await {
@@ -483,18 +509,22 @@ impl Core {
     /// Creates a task context for long-running tasks, including a unique task ID.
     fn create_long_task_context(&self) -> Arc<TaskContext> {
         let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
+        // Config lock failure here would be a programming error; fall back to
+        // defaults rather than panicking the task submission path.
+        let config = self.config_snapshot().unwrap_or_default();
         Arc::new(TaskContext {
             task_id: Some(id),
-            config: get_config().read().unwrap().clone(),
+            config,
             task_manager: self.task_manager.clone(),
         })
     }
 
     /// Creates a task context for short-lived operations that do not require progress tracking.
     fn create_short_task_context(&self) -> Arc<TaskContext> {
+        let config = self.config_snapshot().unwrap_or_default();
         Arc::new(TaskContext {
             task_id: None,
-            config: get_config().read().unwrap().clone(),
+            config,
             task_manager: self.task_manager.clone(),
         })
     }

@@ -4,21 +4,18 @@
 //! It provides functions to create a database pool for both default application usage
 //! and for custom database URLs, such as in-memory databases for testing.
 
+use std::path::Path;
+
 use sqlx::{Sqlite, SqlitePool, migrate::MigrateDatabase};
 use tracing::{error, info};
 
-use crate::config::get_config;
 use crate::error::{Error, Result};
 
-/// Creates a database connection pool using the default database path specified in the application configuration.
+/// Creates a database connection pool for the given database file path.
 ///
 /// This function initializes the database file if it doesn't exist and runs all pending migrations.
-///
-/// # Returns
-///
-/// A `Result` containing a `SqlitePool` on success, or an `Error` on failure.
-pub async fn create_db_pool() -> Result<SqlitePool> {
-    let db_path = get_config().read()?.db_path.clone();
+/// The caller (e.g. `CoreBuilder`) resolves the path from the injected [`crate::config::Config`].
+pub async fn create_db_pool(db_path: &Path) -> Result<SqlitePool> {
     info!("Initializing database pool at path: {db_path:?}");
     create_db_pool_with_url(&db_path.to_string_lossy()).await
 }

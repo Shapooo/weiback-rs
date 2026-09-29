@@ -1,0 +1,154 @@
+//! 应用大配置：唯一落盘位置。
+//!
+//! 文件结构为 `AppConfig { version, core, ui }`，其中 `core` 就是后端
+//! `weiback::config::Config`（纯数据结构，文件 IO 全在这里），`ui` 是前端
+//! 自己的配置项。后端 `Core` 在启动时由 [`load_or_create`] 的结果注入，
+//! 运行时变更经 `BackendCommand::{SetConfig,SetDarkMode}` 由 actor 串行写盘，
+//! UI 线程不直接写文件，避免读写竞态。
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use tracing::debug;
+use weiback::config::Config as CoreConfig;
+
+/// 当前大配置文件版本号（预留迁移用）。
+pub const APP_CONFIG_VERSION: u32 = 1;
+
+fn default_version() -> u32 {
+    APP_CONFIG_VERSION
+}
+
+/// 前端自己的配置项：新增 UI 偏好时往这里加字段（均需 `#[serde(default)]` 兼容老文件）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// 暗色模式（此前为纯内存状态，现持久化）。
+    pub dark_mode: bool,
+    /// 侧边栏折叠状态。
+    pub sidebar_collapsed: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            dark_mode: false,
+            sidebar_collapsed: false,
+        }
+    }
+}
+
+/// 应用大配置：后端配置 + 前端配置。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    /// 配置文件版本。
+    #[serde(default = "default_version")]
+    pub version: u32,
+    /// 后端配置。
+    pub core: CoreConfig,
+    /// 前端配置。
+    pub ui: UiConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            version: APP_CONFIG_VERSION,
+            core: CoreConfig::default(),
+            ui: UiConfig::default(),
+        }
+    }
+}
+
+fn candidate_paths() -> Vec<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_default();
+    vec![
+        dirs::config_local_dir()
+            .unwrap_or_default()
+            .join("weiback/config.toml"),
+        dirs::config_dir()
+            .unwrap_or_default()
+            .join("weiback/config.toml"),
+        exe_dir.join("weiback/config.toml"),
+    ]
+}
+
+/// 按既有优先级查找已存在的配置文件。
+pub fn find_config_file() -> Option<PathBuf> {
+    candidate_paths().into_iter().find(|p| p.exists())
+}
+
+fn default_path() -> PathBuf {
+    dirs::config_local_dir()
+        .unwrap_or_default()
+        .join("weiback/config.toml")
+}
+
+fn save_to(app: &AppConfig, path: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, toml::to_string_pretty(app)?)?;
+    debug!("AppConfig saved at: {path:?}");
+    Ok(())
+}
+
+/// 保存大配置：有现存文件则原地更新，否则写默认路径。
+pub fn save(app: &AppConfig) -> anyhow::Result<()> {
+    let path = find_config_file().unwrap_or_else(default_path);
+    save_to(app, &path)
+}
+
+/// 加载大配置（不建文件）：
+/// - 无文件 -> 默认；
+/// - 新格式（含 `[core]` 或 `version`）-> 直接解析；
+/// - 老扁平格式（后端独占时期）-> 包装为 `AppConfig` 并原地迁移落盘。
+pub fn load() -> anyhow::Result<AppConfig> {
+    let Some(path) = find_config_file() else {
+        return Ok(AppConfig::default());
+    };
+    let content = fs::read_to_string(&path)?;
+    let value: toml::Value = toml::from_str(&content)?;
+    if value.get("core").is_some() || value.get("version").is_some() {
+        Ok(toml::from_str(&content)?)
+    } else {
+        let core: CoreConfig = toml::from_str(&content)?;
+        let app = AppConfig {
+            core,
+            ..Default::default()
+        };
+        save_to(&app, &path)?;
+        debug!("Migrated legacy flat config at: {path:?}");
+        Ok(app)
+    }
+}
+
+/// 加载大配置：无文件则创建默认并落盘。
+pub fn load_or_create() -> anyhow::Result<AppConfig> {
+    if find_config_file().is_none() {
+        let app = AppConfig::default();
+        save(&app)?;
+        return Ok(app);
+    }
+    load()
+}
+
+/// 仅替换文件中的 `core` 节（`ui` 节原样保留），供 actor 线程调用。
+pub fn update_core_on_disk(core: &CoreConfig) -> anyhow::Result<()> {
+    let mut app = load()?;
+    app.core = core.clone();
+    save(&app)
+}
+
+/// 仅替换 `ui.dark_mode`，供 actor 线程调用。
+pub fn update_dark_mode_on_disk(dark: bool) -> anyhow::Result<()> {
+    let mut app = load()?;
+    app.ui.dark_mode = dark;
+    save(&app)
+}

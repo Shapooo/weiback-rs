@@ -1,11 +1,11 @@
-//! 设置页：读写后端 `Config`。
+//! 设置页：读写大配置中的后端 `Config`。
 //!
 //! - 打开页面即经 `BackendClient::get_config` 加载并填充表单；
-//! - 保存：将表单收集为 `Config` 经 `set_config` 落盘，成功刷新快照；
+//! - 保存：将表单收集为 `Config` 经 `set_config` 落盘（大配置 `core` 节），成功刷新快照；
 //! - 重置：将表单恢复为上次加载/保存的快照；
 //! - 保存/重置按钮在表单与快照一致（不脏）或保存中时禁用；
 //! - 图片/视频路径行带“选择…”按钮，经 GPUI 原生目录对话框填充（与浏览页导出共用模式）；
-//! - 暗色模式开关即时调 `Theme::change` 切换，不持久化（与 Tauri 版内存主题一致）；
+//! - 暗色模式开关即时调 `Theme::change` 切换，并经 `set_dark_mode` 持久化到大配置 `ui` 节；
 //! - 后端错误与数字解析错误经 `Notification` 上屏。
 
 use std::time::Duration;
@@ -78,8 +78,8 @@ impl SettingsView {
                 )
             }),
             quality_idx: 0,
-            // 暗色开关是纯 UI 状态（与 Tauri 版内存主题一致，不进 Config）：
-            // 初值取当前主题，避免与实际显示错位。
+            // 暗色开关持久化到大配置 ui 节（启动时由 init_backend 应用）：
+            // 初值取当前主题，启动时主题已按磁盘值设置，故与实际显示一致。
             dark_mode: cx.theme().mode.is_dark(),
             download_pics: true,
             static_html: false,
@@ -139,6 +139,15 @@ impl SettingsView {
         };
         Theme::change(mode, None, cx);
         info!("theme -> {}", if this.dark_mode { "dark" } else { "light" });
+        // 持久化到大配置 ui 节（经 actor 串行写盘）；失败仅记日志，不打断切换。
+        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        let dark = this.dark_mode;
+        cx.spawn(async move |_| {
+            if let Err(e) = client.set_dark_mode(dark).await {
+                error!("persist dark_mode failed: {e}");
+            }
+        })
+        .detach();
         this.dark_mode
     }
 

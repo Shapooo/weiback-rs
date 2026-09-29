@@ -5,12 +5,14 @@
 //! - 所有后端调用 = 发 `BackendCommand`（带 `oneshot` 回包器）到 tokio 上的 actor 循环。
 //! - 长任务进度 / 非致命错误 / 下载器状态经 `BackendEvent` 通道推回 GPUI 前台 executor，
 //!   在 `Window` 上下文里上屏（`Notification`）。
-//! - 不需要修改 `weiback`：`Core` 本身 `Send + Sync`，Tauri 版已证明可跨线程共享。
+//! - 配置文件归前端所有（`crate::config::AppConfig`，含后端 `core` + 前端 `ui`）：
+//!   启动时读盘注入 `CoreBuilder`，运行时 `SetConfig`/`SetDarkMode` 由 actor 串行写盘。
 
 use std::sync::Arc;
 
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::notification::{Notification, NotificationType};
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Entity, Global};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -18,7 +20,7 @@ use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
 
 use weiback::builder::CoreBuilder;
-use weiback::config::{self, Config};
+use weiback::config::Config;
 use weiback::core::task::CleanupPicturesOptions;
 use weiback::core::task_manager::TaskStatus;
 use weiback::core::{
@@ -30,6 +32,7 @@ use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener}
 use weiback::models::User;
 
 use crate::components::task_monitor::TaskMonitor;
+use crate::config as app_config;
 
 /// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
 pub type BackendResult<T> = Result<T, String>;
@@ -127,6 +130,11 @@ pub enum BackendCommand {
     },
     SetConfig {
         config: Config,
+        reply: Reply<()>,
+    },
+    /// 持久化前端 `ui.dark_mode`（actor 串行写盘，UI 线程不直接写文件）。
+    SetDarkMode {
+        dark: bool,
         reply: Reply<()>,
     },
     GetCurrentTask {
@@ -261,6 +269,10 @@ impl BackendClient {
     }
     pub async fn set_config(&self, config: Config) -> BackendResult<()> {
         self.call(|reply| BackendCommand::SetConfig { config, reply })
+            .await
+    }
+    pub async fn set_dark_mode(&self, dark: bool) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::SetDarkMode { dark, reply })
             .await
     }
     pub async fn get_current_task(&self) -> BackendResult<Option<Task>> {
@@ -406,16 +418,27 @@ async fn actor_loop(
                 core.cleanup_invalid_pictures(TaskRequest::CleanupInvalidPictures)
                     .await,
             ),
-            BackendCommand::GetConfig { reply } => {
-                let r = config::get_config()
-                    .read()
-                    .map(|g| g.clone())
-                    .map_err(from_sync);
+            BackendCommand::GetConfig { reply } => respond(reply, core.config_snapshot()),
+            BackendCommand::SetConfig { config, reply } => {
+                // 路径类变更不重开数据库/会话：记 warn 提示重启，其余下个任务即生效。
+                let r = (|| {
+                    let old = core.config_snapshot()?;
+                    if old.db_path != config.db_path {
+                        warn!("db_path changed, restart the app to take effect");
+                    }
+                    if old.session_path != config.session_path {
+                        warn!("session_path changed, restart the app to fully take effect");
+                    }
+                    core.apply_config(config.clone())?;
+                    app_config::update_core_on_disk(&config).map_err(from_sync)?;
+                    Ok(())
+                })();
                 respond(reply, r)
             }
-            BackendCommand::SetConfig { config, reply } => {
-                respond(reply, config::save_config(&config))
-            }
+            BackendCommand::SetDarkMode { dark, reply } => respond(
+                reply,
+                app_config::update_dark_mode_on_disk(dark).map_err(from_sync),
+            ),
             BackendCommand::GetCurrentTask { reply } => {
                 respond(reply, core.get_current_task().await)
             }
@@ -455,21 +478,35 @@ pub struct BackendInit {
     pub event_rx: Option<UnboundedReceiver<BackendEvent>>,
 }
 
-/// 初始化后端：配 config -> 建 Core -> 挂 listener -> 起 actor/worker -> 后台会话登录。
+/// 初始化后端：读大配置 -> 建 Core -> 挂 listener -> 起 actor/worker -> 后台会话登录。
 pub fn init_backend(cx: &mut App) -> BackendInit {
     let (event_tx, event_rx) = tokio::sync::mpsc::unbounded_channel::<BackendEvent>();
     let (cmd_tx, cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BackendCommand>();
     let (restore_tx, session_rx) = watch::channel(false);
     let bridge = GpuiBridge { tx: event_tx };
 
-    if let Err(e) = config::init() {
-        warn!("config::init failed ({e}), fallback to init_default");
-        config::init_default();
-    }
+    let app_cfg = match app_config::load_or_create() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            warn!("AppConfig load failed ({e}), falling back to in-memory defaults");
+            app_config::AppConfig::default()
+        }
+    };
+
+    // 应用已持久化的主题偏好（需在开窗前执行）。
+    Theme::change(
+        if app_cfg.ui.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
+        None,
+        cx,
+    );
 
     let handle = tokio_handle();
     let _guard = handle.enter();
-    let (core, mut worker) = match CoreBuilder::new().build() {
+    let (core, mut worker) = match CoreBuilder::new(app_cfg.core.clone()).build() {
         Ok(v) => v,
         Err(e) => {
             error!("CoreBuilder::build failed: {e}");

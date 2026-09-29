@@ -1,29 +1,18 @@
-//! This module manages the application's configuration.
+//! Application configuration data structures.
 //!
-//! It handles loading configuration from files (or creating a default one if none exists),
-//! saving configurations, and providing a globally accessible instance of the `Config` struct.
-//! The configuration includes paths for the database, session, downloaded media,
-//! task intervals, and SDK-specific settings.
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+//! This module only defines the [`Config`] struct (plus its `Default` impl
+//! and serialization helpers). It performs no file I/O and holds no global
+//! state: loading, saving, and path resolution are owned by each frontend
+//! (e.g. `gpui-app/src/config.rs`), which embeds this struct in a larger
+//! app-level config file. [`Config`] is handed to the backend by value at
+//! construction time (see [`crate::builder::CoreBuilder`]); runtime updates
+//! go through [`crate::core::Core::apply_config`].
+use std::{path::PathBuf, time::Duration};
 
-use once_cell::sync::OnceCell;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, error, info, warn};
 use weibosdk_rs::config::Config as SdkConfig;
 
-use crate::error::Result;
 use crate::models::PictureDefinition;
-
-/// Global, lazily initialized instance of the application configuration.
-///
-/// It is wrapped in an `Arc<RwLock<Config>>` to allow safe concurrent
-/// read/write access across multiple threads.
-static CONFIG: OnceCell<Arc<RwLock<Config>>> = OnceCell::new();
 
 /// Helper module for serializing/deserializing `std::time::Duration` as seconds.
 mod duration_as_secs {
@@ -49,7 +38,7 @@ mod duration_as_secs {
     }
 }
 
-/// Represents the application's configuration settings.
+/// Represents the backend configuration settings.
 ///
 /// This includes paths for data storage, download preferences, task intervals,
 /// and SDK-specific configurations.
@@ -112,191 +101,4 @@ impl Default for Config {
             dev_mode_out_dir: dirs::download_dir().map(|dir| dir.join("weiback_records")),
         }
     }
-}
-
-/// Explicit initialization function, which should be called at the start of the `main` function.
-///
-/// It attempts to load the configuration file. If the configuration file is not found
-/// in any predefined path, it creates a default configuration and attempts to write it
-/// to the user's local configuration directory.
-///
-/// # Errors
-/// This function will return an error if:
-/// - The configuration file exists but cannot be read or parsed.
-/// - An I/O error occurs while trying to write a new default configuration file.
-pub fn init() -> Result<()> {
-    info!("Initializing config...");
-    let config = load_or_create()?;
-    let _ = CONFIG.set(Arc::new(RwLock::new(config)));
-    info!("Config initialized successfully.");
-    Ok(())
-}
-
-/// Forcefully initializes the global configuration with default values.
-///
-/// This is typically used as a fallback when `init()` fails, ensuring the
-/// application can still function with in-memory defaults.
-pub fn init_default() {
-    let _ = CONFIG.set(Arc::new(RwLock::new(Config::default())));
-}
-
-/// Retrieves the global configuration instance.
-///
-/// This is a robust function that guarantees to always return a configuration instance.
-/// - If `init()` has been successfully called, it will return the configuration set by `init()`.
-/// - If `init()` has never been called, it will first attempt to load the configuration
-///   from files (but will not create a new file). If loading fails for any reason,
-///   it will fall back to an in-memory default configuration, ensuring the program
-///   does not panic.
-///
-/// # Returns
-/// An `Arc<RwLock<Config>>` providing shared, thread-safe access to the application's configuration.
-pub fn get_config() -> Arc<RwLock<Config>> {
-    CONFIG
-        .get_or_init(|| {
-            // "Implicit" initialization path: attempts to load, if fails (e.g., not found, permissions),
-            // it uses the default value. This ensures get_config always returns successfully, without panicking.
-            // It does not write to a file here to avoid uncontrollable I/O errors at runtime.
-            warn!("Config not explicitly initialized, trying to load from files or use default.");
-            let config = load_from_files()
-                .unwrap_or_else(|e| {
-                    warn!("Failed to load config from files, using default: {e}");
-                    None
-                })
-                .unwrap_or_default();
-            Arc::new(RwLock::new(config))
-        })
-        .clone()
-}
-
-/// Saves the current configuration to the appropriate configuration file.
-///
-/// If a configuration file already exists in one of the predefined paths, it will be
-/// updated. Otherwise, a new default configuration file will be created in the
-/// user's local configuration directory.
-///
-/// # Arguments
-/// * `config` - A reference to the `Config` instance to save.
-///
-/// # Returns
-/// A `Result` indicating success or an `Error` if saving fails (e.g., I/O errors, serialization errors).
-pub fn save_config(config: &Config) -> Result<()> {
-    let config_path = if let Some(path) = find_config_file()? {
-        path
-    } else {
-        // from load_or_create
-        let path = dirs::config_local_dir()
-            .unwrap_or_default()
-            .join("weiback/config.toml");
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).inspect_err(|e| {
-                error!("create config parent directory {:?} failed: {e}", parent);
-            })?;
-        }
-        path
-    };
-
-    fs::write(
-        &config_path,
-        toml::to_string_pretty(config).inspect_err(|e| {
-            error!("serialize config to toml failed: {e}");
-        })?,
-    )
-    .inspect_err(|e| {
-        error!("write config file {:?} failed: {e}", config_path);
-    })?;
-    debug!("Configuration file saved at: {config_path:?}");
-
-    if let Some(g_config) = CONFIG.get()
-        && let Ok(mut g_config) = g_config.write()
-    {
-        *g_config = config.clone();
-    }
-
-    Ok(())
-}
-
-/// Attempts to load the configuration from all known predefined paths.
-///
-/// # Returns
-/// A `Result` containing `Some(Config)` if a configuration file is found and successfully parsed,
-/// `None` if no configuration file is found, or an `Error` if a file is found but cannot be read or parsed.
-fn load_from_files() -> Result<Option<Config>> {
-    let Some(config_path) = find_config_file()? else {
-        return Ok(None);
-    };
-    let content = fs::read_to_string(config_path).inspect_err(|e| {
-        error!("read config file failed: {e}");
-    })?;
-    let cfg = toml::from_str::<Config>(&content).inspect_err(|e| {
-        error!("parse config file failed: {e}");
-    })?;
-    Ok(Some(cfg))
-}
-
-/// Attempts to load the configuration from a file. If no configuration file is found,
-/// it creates a new default configuration and saves it to the user's local
-/// configuration directory.
-///
-/// # Returns
-/// A `Result` containing the loaded or newly created `Config` instance.
-/// Returns an `Error` if loading fails or if writing the default config fails.
-fn load_or_create() -> Result<Config> {
-    if let Some(path) = find_config_file()? {
-        let content = fs::read_to_string(path).inspect_err(|e| {
-            error!("read config file failed: {e}");
-        })?;
-        return Ok(toml::from_str(&content).inspect_err(|e| {
-            error!("parse config file failed: {e}");
-        })?);
-    }
-
-    // No config file found, create and write default config
-    let config = Config::default();
-    let config_local_path = dirs::config_local_dir()
-        .unwrap_or_default()
-        .join("weiback/config.toml");
-
-    if let Some(parent) = config_local_path.parent() {
-        fs::create_dir_all(parent).inspect_err(|e| {
-            error!("create config parent directory {:?} failed: {e}", parent);
-        })?;
-    }
-    fs::write(
-        &config_local_path,
-        toml::to_string_pretty(&config).inspect_err(|e| {
-            error!("serialize config to toml failed: {e}");
-        })?,
-    )
-    .inspect_err(|e| error!("config file write failed: {e}"))?;
-    debug!("Default configuration file created at: {config_local_path:?}",);
-
-    Ok(config)
-}
-
-/// Searches for an existing configuration file in a set of predefined paths.
-///
-/// The search order is typically: user's local config directory, user's shared config directory,
-/// and then a `weiback/config.toml` relative to the executable's directory.
-///
-/// # Returns
-/// A `Result` containing `Some(PathBuf)` if a config file is found, or `None` otherwise.
-/// Returns an `Error` if the current executable path cannot be determined.
-fn find_config_file() -> Result<Option<PathBuf>> {
-    let exe_path = std::env::current_exe().inspect_err(|e| {
-        error!("get current executable path failed: {e}");
-    })?;
-    let exe_dir = exe_path.parent().unwrap_or(&exe_path);
-
-    let paths = [
-        dirs::config_local_dir()
-            .unwrap_or_default()
-            .join("weiback/config.toml"),
-        dirs::config_dir()
-            .unwrap_or_default()
-            .join("weiback/config.toml"),
-        exe_dir.join("weiback/config.toml"),
-    ];
-
-    Ok(paths.into_iter().find(|p| p.exists()))
 }

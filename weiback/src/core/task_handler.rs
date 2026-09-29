@@ -372,7 +372,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         ctx: Arc<TaskContext>,
         options: ExportJobOptions,
     ) -> Result<()> {
-        let posts_per_page = crate::config::get_config().read()?.posts_per_html;
+        let posts_per_page = ctx.config.posts_per_html;
         let mut query = options.query.clone();
         query.posts_per_page = posts_per_page;
 

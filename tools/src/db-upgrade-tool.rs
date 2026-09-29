@@ -9,7 +9,44 @@ use tracing::{error, info, warn};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
 use upgrader::Upgrader;
-use weiback::config::{self, get_config};
+
+/// Minimal reader for the backend section of the config file.
+/// Mirrors `gpui-app/src/config.rs` without pulling GUI deps:
+/// new files nest backend settings under `[core]`, legacy files are flat.
+fn load_core_config() -> Result<weiback::config::Config> {
+    #[derive(Debug, Default, serde::Deserialize)]
+    struct AppFile {
+        #[serde(default)]
+        core: Option<weiback::config::Config>,
+    }
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    let candidates = [
+        dirs::config_local_dir()
+            .unwrap_or_default()
+            .join("weiback/config.toml"),
+        dirs::config_dir()
+            .unwrap_or_default()
+            .join("weiback/config.toml"),
+        exe_dir.join("weiback/config.toml"),
+    ];
+    for path in candidates {
+        if !path.exists() {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path)?;
+        if let Ok(app) = toml::from_str::<AppFile>(&content)
+            && let Some(core) = app.core
+        {
+            return Ok(core);
+        }
+        // Legacy flat backend-only file.
+        return Ok(toml::from_str(&content)?);
+    }
+    Ok(Default::default())
+}
 
 #[tokio::main]
 async fn main() {
@@ -73,10 +110,10 @@ async fn start() -> Result<()> {
         return Err(anyhow::anyhow!("Invalid DB version".to_string()));
     }
 
-    config::init()?;
-    info!("Config initialized.");
+    let core_config = load_core_config()?;
+    info!("Config loaded.");
 
-    let final_db_path = get_config().read().unwrap().db_path.clone();
+    let final_db_path = core_config.db_path.clone();
     let timestamp = chrono::Local::now().format("%Y%m%d").to_string();
     let temp_db_filename = format!(
         "{}-{}.db",
@@ -95,7 +132,7 @@ async fn start() -> Result<()> {
     let new_db_pool = create_temp_db_pool(&temp_db_path).await?;
     info!("New database pool created and migrations run.");
 
-    let pic_path = get_config().read().unwrap().picture_path.clone();
+    let pic_path = core_config.picture_path.clone();
     let mut upgrader = Upgrader::new(old_db_pool.clone(), new_db_pool.clone(), pic_path).await?;
 
     match user_version {

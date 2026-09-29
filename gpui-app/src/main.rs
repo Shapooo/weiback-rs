@@ -1,6 +1,7 @@
 mod app;
 mod backend;
 mod components;
+mod config;
 mod views;
 
 use gpui_kit::AppContext;
