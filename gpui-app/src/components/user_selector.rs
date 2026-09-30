@@ -9,20 +9,28 @@
 //! - 无选中但文本是纯数字 → 当 UID 直传；
 //! - 无选中且非数字 → `Err`，调用方拦截提交。
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::Popup;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::ThemeStyled as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::v_flex;
+use gpui_kit::component::{Icon, Size};
 use gpui_kit::{AppContext as _, *};
+use gpui_kit_assets::IconName;
 use tracing::debug;
 use weiback::models::User;
+use weiback::utils::pic_url_to_id;
 
 use crate::backend::BackendClient;
 use crate::components::ui::hint_line;
+use crate::components::user_avatar::UserAvatar;
 
 /// 联想防抖间隔（对标 Tauri 版 300ms）。
 const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -34,9 +42,14 @@ const SUGGEST_ROW_H_PX: f32 = 44.0;
 pub struct UserSelector {
     input: Entity<InputState>,
     candidates: Vec<User>,
+    /// 候选头像 entity（随候选结果重建；图片字节走全局缓存，命中即瞬间回填）。
+    avatars: HashMap<i64, Entity<UserAvatar>>,
     loading: bool,
     open: bool,
     selected: Option<User>,
+    selected_avatar: Option<Entity<UserAvatar>>,
+    /// 选中 token 的焦点：聚焦时退格/删除键整体清除选中。
+    chip_focus: FocusHandle,
     /// 输入框实测宽度（`on_prepaint` 回填）：浮窗内容据此定宽，与输入框等宽。
     trigger_w: Option<Pixels>,
     lookup_seq: u64,
@@ -49,9 +62,12 @@ impl UserSelector {
         let mut this = Self {
             input: input.clone(),
             candidates: Vec::new(),
+            avatars: HashMap::new(),
             loading: false,
             open: false,
             selected: None,
+            selected_avatar: None,
+            chip_focus: cx.focus_handle(),
             trigger_w: None,
             lookup_seq: 0,
             _subs: Vec::new(),
@@ -70,6 +86,7 @@ impl UserSelector {
     /// 输入变化：旧选中即失效（对标 Autocomplete 失配行为），防抖后拉候选。
     fn on_input_changed(&mut self, cx: &mut Context<Self>) {
         self.selected = None;
+        self.selected_avatar = None;
         self.lookup_seq += 1;
         let seq = self.lookup_seq;
         let view = cx.entity();
@@ -82,6 +99,7 @@ impl UserSelector {
                 view.update(cx, |v, cx| {
                     if v.lookup_seq == seq {
                         v.candidates.clear();
+                        v.avatars.clear();
                         v.loading = false;
                         v.open = false;
                         cx.notify();
@@ -106,6 +124,20 @@ impl UserSelector {
                 if v.lookup_seq == seq {
                     v.loading = false;
                     v.candidates = users;
+                    // 头像 blob 键由 `avatar_hd` 本地推导（与入库 URL 同源，
+                    // 见 `save_user_info`），无需新增后端命令。
+                    v.avatars = v
+                        .candidates
+                        .iter()
+                        .map(|u| {
+                            let avatar_id = pic_url_to_id(&u.avatar_hd).ok();
+                            let entity = cx.new(|cx| {
+                                UserAvatar::new(Some(u.id), u.screen_name.clone(), avatar_id, cx)
+                                    .with_size(Size::Small)
+                            });
+                            (u.id, entity)
+                        })
+                        .collect();
                     v.open = !v.candidates.is_empty();
                     cx.notify();
                 }
@@ -118,16 +150,20 @@ impl UserSelector {
         let Some(user) = self.candidates.iter().find(|u| u.id == id).cloned() else {
             return;
         };
-        // `set_value` 不触发 `InputEvent::Change`，不会重走搜索/清空选中。
-        self.input
-            .update(cx, |s, cx| s.set_value(&user.screen_name, window, cx));
         debug!("user selected: {} ({})", user.screen_name, user.id);
+        // token 复用候选行的头像 entity；输入框清空，展示位让给 token。
+        // `set_value` 不触发 `InputEvent::Change`，不会重走搜索/清空选中。
+        self.selected_avatar = self.avatars.get(&id).cloned();
         self.selected = Some(user);
         self.candidates.clear();
+        self.avatars.clear();
         self.loading = false;
         self.open = false;
+        self.input.update(cx, |s, cx| s.set_value("", window, cx));
         // 作废飞行中的请求，避免它的结果又把下拉弹开。
         self.lookup_seq += 1;
+        // 焦点进 token：退格/删除键整体清除选中（见 `render_input` 的按键处理）。
+        window.focus(&self.chip_focus, cx);
         cx.notify();
     }
 
@@ -154,22 +190,88 @@ impl UserSelector {
         }
     }
 
-    /// 清空输入、候选与选中。
+    /// 清空输入、候选与选中（调用方负责焦点去向：×/退格处理中回输入框，
+    /// 提交后保持现状）。
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.candidates.clear();
+        self.avatars.clear();
         self.loading = false;
         self.open = false;
         self.selected = None;
+        self.selected_avatar = None;
         self.lookup_seq += 1;
         self.input.update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 
     /// 输入框本体 + 下拉候选（`Popup` 锚在输入框下方，内容与输入框等宽）。
+    /// 已选中时该位置显示选中 token（头像 + 用户名 + 淡色 UID + 清除），
+    /// 不再另起提示行；× 与聚焦时的退格/删除键整体清除选中。
     pub fn render_input(view: &Entity<Self>, cx: &App) -> AnyElement {
-        let (input, open, candidates, trigger_w) = {
+        let (input, open, candidates, trigger_w, selected, selected_avatar, avatars, chip_focus) = {
             let s = view.read(cx);
-            (s.input.clone(), s.open, s.candidates.clone(), s.trigger_w)
+            (
+                s.input.clone(),
+                s.open,
+                s.candidates.clone(),
+                s.trigger_w,
+                s.selected.clone(),
+                s.selected_avatar.clone(),
+                s.avatars.clone(),
+                s.chip_focus.clone(),
+            )
+        };
+        let trigger_body: AnyElement = match (selected, selected_avatar) {
+            (Some(user), Some(avatar)) => {
+                let clear_view = view.clone();
+                let key_view = view.clone();
+                div()
+                    .id("user-selected")
+                    .track_focus(&chip_focus)
+                    .on_key_down(move |ev: &KeyDownEvent, window, cx: &mut App| {
+                        let key: &str = &ev.keystroke.key;
+                        if key == "backspace" || key == "delete" {
+                            cx.stop_propagation();
+                            let input_handle = key_view.read(cx).input.read(cx).focus_handle(cx);
+                            key_view.update(cx, |s, cx| s.clear(window, cx));
+                            window.focus(&input_handle, cx);
+                        }
+                    })
+                    .w_full()
+                    .border_1()
+                    .border_color(cx.theme().input)
+                    .rounded(cx.theme().radius)
+                    .px_2()
+                    .py_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .w_full()
+                            .child(avatar)
+                            .child(div().text_sm().child(user.screen_name.clone()))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("({})", user.id)),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(("user-selected-clear", user.id as u64))
+                                    .ghost()
+                                    .icon(Icon::new(IconName::X).small())
+                                    .on_click(move |_, window, cx: &mut App| {
+                                        let input_handle =
+                                            clear_view.read(cx).input.read(cx).focus_handle(cx);
+                                        clear_view.update(cx, |s, cx| s.clear(window, cx));
+                                        window.focus(&input_handle, cx);
+                                    }),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            _ => Input::new(&input).into_any_element(),
         };
         // 实测触发器宽度：`Popup` 内容是脱离文档流的 deferred 层，自身宽度与触发器
         // 无关，回填后内容按此定宽（首帧未知时先按内容自适应，次帧对齐）。
@@ -184,7 +286,7 @@ impl UserSelector {
                     }
                 },
             )
-            .child(Input::new(&input));
+            .child(trigger_body);
         let mut popup = Popup::new("user-suggest", trigger).w_full();
         if open {
             let dismiss_view = view.clone();
@@ -201,6 +303,18 @@ impl UserSelector {
                 let id = user.id;
                 let name = user.screen_name.clone();
                 let select_view = view.clone();
+                // 头像 entity 与候选结果同批创建（见 `on_input_changed`），
+                // 缺席时降级为纯文本行。
+                let mut row = h_flex().gap_2().items_center().w_full();
+                if let Some(avatar) = avatars.get(&id).cloned() {
+                    row = row.child(avatar);
+                }
+                row = row.child(div().text_sm().child(name)).child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("({id})")),
+                );
                 list = list.child(
                     div()
                         .id(("user-candidate", id as u64))
@@ -214,7 +328,7 @@ impl UserSelector {
                         .on_click(move |_, window, cx: &mut App| {
                             select_view.update(cx, |s, cx| s.select_user(id, window, cx));
                         })
-                        .child(format!("{name} ({id})")),
+                        .child(row),
                 );
             }
             let mut panel = v_flex()
@@ -234,12 +348,13 @@ impl UserSelector {
     }
 
     /// 提示行（无提示时为空块，方便调用方无条件 child）。
+    /// 已选中不在此处复述，触发器位置已显示 token。
     pub fn render_hint(&self, cx: &App) -> AnyElement {
         if self.loading {
             return hint_line("搜索中…");
         }
-        if let Some(user) = &self.selected {
-            return hint_line(format!("已选择：{} ({})", user.screen_name, user.id));
+        if self.selected.is_some() {
+            return hint_line("");
         }
         let t = self.input.read(cx).value().trim().to_string();
         if t.is_empty() || !self.candidates.is_empty() {
