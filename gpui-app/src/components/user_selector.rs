@@ -11,11 +11,11 @@
 
 use std::time::Duration;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::Popup;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::ThemeStyled as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{AppContext as _, *};
 use tracing::debug;
@@ -26,6 +26,10 @@ use crate::components::ui::hint_line;
 
 /// 联想防抖间隔（对标 Tauri 版 300ms）。
 const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(300);
+/// 下拉可见行数上限：超出部分纵向滚动。
+const SUGGEST_MAX_ROWS: usize = 6;
+/// 候选行高估算（头像行 + 上下内边距），下拉最大高度据此推导。
+const SUGGEST_ROW_H_PX: f32 = 44.0;
 
 pub struct UserSelector {
     input: Entity<InputState>,
@@ -33,6 +37,8 @@ pub struct UserSelector {
     loading: bool,
     open: bool,
     selected: Option<User>,
+    /// 输入框实测宽度（`on_prepaint` 回填）：浮窗内容据此定宽，与输入框等宽。
+    trigger_w: Option<Pixels>,
     lookup_seq: u64,
     _subs: Vec<Subscription>,
 }
@@ -46,6 +52,7 @@ impl UserSelector {
             loading: false,
             open: false,
             selected: None,
+            trigger_w: None,
             lookup_seq: 0,
             _subs: Vec::new(),
         };
@@ -158,24 +165,38 @@ impl UserSelector {
         cx.notify();
     }
 
-    /// 输入框本体 + 下拉候选（`Popup` 锚在输入框下方）。
+    /// 输入框本体 + 下拉候选（`Popup` 锚在输入框下方，内容与输入框等宽）。
     pub fn render_input(view: &Entity<Self>, cx: &App) -> AnyElement {
-        let (input, open, candidates) = {
+        let (input, open, candidates, trigger_w) = {
             let s = view.read(cx);
-            (s.input.clone(), s.open, s.candidates.clone())
+            (s.input.clone(), s.open, s.candidates.clone(), s.trigger_w)
         };
-        let mut popup = Popup::new("user-suggest", Input::new(&input)).w_full();
+        // 实测触发器宽度：`Popup` 内容是脱离文档流的 deferred 层，自身宽度与触发器
+        // 无关，回填后内容按此定宽（首帧未知时先按内容自适应，次帧对齐）。
+        let measure_view = view.clone();
+        let trigger = div()
+            .w_full()
+            .on_prepaint(
+                move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+                    let w = bounds.size.width;
+                    if measure_view.read(cx).trigger_w != Some(w) {
+                        measure_view.update(cx, |s, _| s.trigger_w = Some(w));
+                    }
+                },
+            )
+            .child(Input::new(&input));
+        let mut popup = Popup::new("user-suggest", trigger).w_full();
         if open {
             let dismiss_view = view.clone();
+            // 高度贴内容：用原生 `overflow_y_scroll`（按内容定高、`max_h`
+            // 封顶后内部滚动）。kit 的 `overflow_y_scrollbar` 根节点是
+            // `size_full`，在弹窗这种高度 auto 的父容器里高度会塌到 0
+            // （只剩一条窄边），只适合定高父容器。
             let mut list = v_flex()
-                .popover_style(cx)
-                .py_1()
-                .max_h(px(260.))
-                .overflow_y_scrollbar()
                 .id("user-suggest-list")
-                .on_mouse_down_out(move |ev, window, cx: &mut App| {
-                    dismiss_view.update(cx, |s, cx| s.dismiss(ev, window, cx));
-                });
+                .w_full()
+                .max_h(px(SUGGEST_MAX_ROWS as f32 * SUGGEST_ROW_H_PX))
+                .overflow_y_scroll();
             for user in &candidates {
                 let id = user.id;
                 let name = user.screen_name.clone();
@@ -196,7 +217,18 @@ impl UserSelector {
                         .child(format!("{name} ({id})")),
                 );
             }
-            popup = popup.content(list);
+            let mut panel = v_flex()
+                .popover_style(cx)
+                .py_1()
+                .occlude()
+                .on_mouse_down_out(move |ev, window, cx: &mut App| {
+                    dismiss_view.update(cx, |s, cx| s.dismiss(ev, window, cx));
+                })
+                .child(list);
+            if let Some(w) = trigger_w {
+                panel = panel.w(w);
+            }
+            popup = popup.content(panel);
         }
         popup.into_any_element()
     }
