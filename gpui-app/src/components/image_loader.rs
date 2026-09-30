@@ -145,6 +145,76 @@ pub(crate) struct ThumbOut {
     full_dims: Option<(f32, f32)>,
 }
 
+/// JPEG 快速路径：turbojpeg 缩放解码（IDCT 内 1/2、1/4、1/8 档，只算缩略所需的
+/// 像素量）+ libjpeg-turbo SIMD。失败返回 `None`，调用方回落通用 `make_thumb`。
+/// EXIF 朝向与通用路径同源（`image` 解码器的头解析），只是在小图上执行。
+fn make_thumb_turbo(bytes: &[u8], edge: u32) -> Option<ThumbOut> {
+    use turbojpeg::{Decompressor, Image as TurboImage, PixelFormat, ScalingFactor};
+
+    let header = turbojpeg::read_header(bytes).ok()?;
+    if header.width == 0 || header.height == 0 {
+        return None;
+    }
+    let orientation = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?
+        .orientation()
+        .ok();
+    // 按短边选“解出来仍 >= edge”的最大档位（短边与朝向无关，保守即正确）。
+    let short = header.width.min(header.height);
+    let factor = [
+        ScalingFactor::ONE_EIGHTH,
+        ScalingFactor::ONE_QUARTER,
+        ScalingFactor::ONE_HALF,
+        ScalingFactor::ONE,
+    ]
+    .into_iter()
+    .find(|f| f.scale(short) as u32 >= edge)
+    .unwrap_or(ScalingFactor::ONE);
+    let (sw, sh) = (factor.scale(header.width), factor.scale(header.height));
+    if sw == 0 || sh == 0 {
+        return None;
+    }
+    let format = PixelFormat::RGB;
+    let pitch = sw * format.size();
+    let mut out = TurboImage {
+        pixels: vec![0u8; sh * pitch],
+        width: sw,
+        pitch,
+        height: sh,
+        format,
+    };
+    let mut de = Decompressor::new().ok()?;
+    de.set_scaling_factor(factor).ok()?;
+    de.decompress(bytes, out.as_deref_mut()).ok()?;
+    let rgb = image::RgbImage::from_raw(sw as u32, sh as u32, out.pixels)?;
+    let mut img = image::DynamicImage::ImageRgb8(rgb);
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let full_dims = Some((img.width() as f32, img.height() as f32));
+    // 缩放档位是粗的（1/8 精度），尾差仍用一次小图 downscale 收敛；JPEG 无透明。
+    let small = if img.width() > edge || img.height() > edge {
+        img.thumbnail(edge, edge)
+    } else {
+        img
+    };
+    let mut buf = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, THUMB_JPEG_QUALITY)
+        .encode_image(&small)
+        .ok()?;
+    if buf.is_empty() {
+        return None;
+    }
+    Some(ThumbOut {
+        bytes: buf,
+        format: ImageFormat::Jpeg,
+        full_dims,
+    })
+}
+
 /// 后台线程跑：全解码一次（含 EXIF 朝向校正，对齐框架解码行为）→ 缩到 `edge` 内
 /// → 重编码。调用方保证只在真需要缩小时进这里（小图/动图已在前台透传）。
 fn make_thumb(bytes: Vec<u8>, edge: u32) -> Option<ThumbOut> {
@@ -152,6 +222,13 @@ fn make_thumb(bytes: Vec<u8>, edge: u32) -> Option<ThumbOut> {
         .with_guessed_format()
         .ok()?;
     let sniffed = reader.format()?;
+    // JPEG 先走 turbo 缩放解码快速路径（省全分辨率 IDCT/内存带宽 + SIMD），
+    // 失败或非 JPEG 回落通用全解码路径。
+    if sniffed == image::ImageFormat::Jpeg
+        && let Some(out) = make_thumb_turbo(&bytes, edge)
+    {
+        return Some(out);
+    }
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().ok();
     let mut img = image::DynamicImage::from_decoder(decoder).ok()?;

@@ -17,6 +17,7 @@ futures = "0.3"
 itertools = "0.15"
 image = "0.25"
 image_hasher = "3.1"
+turbojpeg = { version = "1", default-features = false, features = ["pkg-config"] }
 lazy_static = "1"
 log = "0.4"
 once_cell = "1"

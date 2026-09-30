@@ -30,6 +30,7 @@ chrono = { workspace = true }
 
 reqwest = { workspace = true }
 image = { workspace = true }
+turbojpeg = { workspace = true }
 
 anyhow = { workspace = true }
 lru = "0.18"
