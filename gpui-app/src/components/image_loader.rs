@@ -127,14 +127,20 @@ pub(crate) fn kit_format(sniffed: image::ImageFormat) -> Option<ImageFormat> {
     }
 }
 
-/// 内容哈希作框架图片 `id`：同一字节永远同一 `id`，跨缓存淘汰重进也不再让
-/// 框架纹理缓存失配（此前每次 `fetch_add` 新 id，同图重解即多一份常驻纹理，
-/// 而框架资产缓存无淘汰——只增不减）。
-fn content_id(bytes: &[u8]) -> u64 {
+/// 框架图片 `id`：同一 blob 同一字节长度、同一档位（缩略/原图）永远同一 `id`，
+/// 跨缓存淘汰重进也不再让框架纹理缓存失配（此前每次 `fetch_add` 新 id，
+/// 同图重解即多一份常驻纹理，而框架资产缓存无淘汰——只增不减）。
+/// 不哈希全字节：`blob_id` 本身即内容键（同 URL 内容不变；长度作内容版本号，
+/// O(1)）。已知盲区：同 id 内容被替换且长度恰好相同（与 LRU 键“同 id 即同图”
+/// 的假设一致，见 `image_cache`）；后端若返回 mtime 可再混入（阶段 5-4）。
+/// `full` 必须参与：缩略与原图字节不同但长度可能巧合相同，不隔离会串纹理。
+fn stable_image_id(blob_id: &str, len: usize, full: bool) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
+    blob_id.hash(&mut h);
+    len.hash(&mut h);
+    full.hash(&mut h);
     h.finish()
 }
 
@@ -369,7 +375,7 @@ pub(crate) fn finish_thumb(id: String, out: Option<ThumbOut>, cx: &mut App) {
         let dims = o.full_dims;
         let image = Arc::new(Image {
             format: o.format,
-            id: content_id(&o.bytes),
+            id: stable_image_id(&id, o.bytes.len(), false),
             bytes: o.bytes,
         });
         store_thumb(id.clone(), image.clone(), dims);
@@ -389,7 +395,7 @@ pub(crate) fn finish_full(id: String, bytes: Option<Vec<u8>>, cx: &mut App) {
         let dims = image_dims(&b);
         let image = Arc::new(Image {
             format: kit_format(sniffed)?,
-            id: content_id(&b),
+            id: stable_image_id(&id, b.len(), true),
             bytes: b,
         });
         store_full(id.clone(), image.clone(), dims);
