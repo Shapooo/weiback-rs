@@ -28,7 +28,6 @@ use actions::isolated;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::StyledExt as _;
-use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
@@ -40,6 +39,7 @@ use weiback::models::UrlStruct;
 
 use crate::backend::{BackendClient, notify_error, notify_success};
 use crate::components::rich_text;
+use crate::components::user_avatar::UserAvatar;
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
@@ -58,7 +58,7 @@ pub struct CardCallbacks {
 /// 一张帖子卡片（展示 + 单卡操作，图片与表情为子 Entity）。
 pub struct PostCardView {
     info: PostInfo,
-    avatar: Entity<AsyncImage>,
+    avatar: Entity<UserAvatar>,
     images: Vec<(AttachedImage, Entity<AsyncImage>)>,
     /// 表情 `image_id → Entity`（`emoji_map` 去重后建，渲染时查）。
     emojis: HashMap<String, Entity<AsyncImage>>,
@@ -82,7 +82,17 @@ impl PostCardView {
     ) -> Self {
         // 子图完成后经中枢回填、由本卡批量刷新，需要把自己传给子图。
         let owner = cx.entity().downgrade();
-        let avatar = cx.new(|cx| AsyncImage::new_avatar(info.avatar_id.clone(), owner.clone(), cx));
+        let post_user = info.post.user.as_ref();
+        let avatar = cx.new(|cx| {
+            UserAvatar::new(
+                post_user.map(|u| u.id),
+                post_user
+                    .map(|u| u.screen_name.clone())
+                    .unwrap_or_else(|| "未知用户".to_string()),
+                info.avatar_id.clone(),
+                cx,
+            )
+        });
         let images = info
             .standalone_pics
             .iter()
@@ -124,9 +134,14 @@ impl PostCardView {
         self.paint_scheduled = scheduled;
     }
 
-    /// 切换展开模式（预览弹窗创建后调用，首绘前无需 notify 也可）。
-    pub fn set_expanded(&mut self, expanded: bool) {
+    /// 切换展开模式（预览弹窗创建后调用，首绘前无需 notify 也可）：
+    /// 展开态头像可点 → 用户主页。
+    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         self.expanded = expanded;
+        self.avatar.update(cx, |a, cx| {
+            a.set_clickable(expanded);
+            cx.notify();
+        });
     }
 
     /// 设置图片点击回调（缩略图 + 内嵌图 → 灯箱）。
@@ -155,7 +170,7 @@ impl PostCardView {
         if let Some(cb) = callbacks.on_preview {
             card.set_on_preview(cb);
         }
-        card.set_expanded(expanded);
+        card.set_expanded(expanded, cx);
         card
     }
 
@@ -252,38 +267,15 @@ impl PostCardView {
         }
     }
 
-    fn render_header(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
         let header = model::header_of(&self.info.post);
-        let avatar_el: AnyElement = match self.avatar.read(cx).loaded_image() {
-            Some(image) => Avatar::new()
-                .src(ImageSource::Image(image))
-                .name(header.name.clone())
-                .into_any_element(),
-            None => Avatar::new().name(header.name.clone()).into_any_element(),
-        };
-        // 展开态点击头像 → 用户主页外链（经 [`isolated`] 截停，避免冒泡到弹窗 backdrop
-        // 导致误关；收起态保持裸区冒泡，由卡片级 `on_preview` 打开预览）。
-        let avatar_el: AnyElement = match (self.expanded, self.info.post.user.as_ref()) {
-            (true, Some(user)) => {
-                let uid = user.id;
-                let post_id = self.info.post.id as u64;
-                div()
-                    .id(("post-avatar", post_id))
-                    .cursor_pointer()
-                    .on_click(isolated(move |_, _, cx: &mut App| {
-                        cx.open_url(&format!("https://weibo.com/u/{uid}"));
-                    }))
-                    .child(avatar_el)
-                    .into_any_element()
-            }
-            _ => avatar_el,
-        };
         h_flex()
             .gap_2()
             .items_center()
             .flex_1()
             .min_w_0()
-            .child(avatar_el)
+            // 头像自绘（加载/回退/展开态主页跳转见 `UserAvatar`）。
+            .child(self.avatar.clone())
             .child(
                 v_flex()
                     .min_w_0()
@@ -512,7 +504,7 @@ impl Render for PostCardView {
                 .gap_2()
                 .items_start()
                 .justify_between()
-                .child(self.render_header(window, cx))
+                .child(self.render_header(cx))
                 .child(self.render_actions(window, cx)),
         );
         if self.confirm_delete {

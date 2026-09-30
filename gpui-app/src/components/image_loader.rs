@@ -78,19 +78,13 @@ fn subscribe(id: String, full: bool, waiter: Waiter) -> bool {
 /// 首个请求者调用：登记缩略图等待。返回 `true` 时调用方须 `spawn` 起拉取。
 /// 同一 blob 只存一份缩略图（头像/内容混用同一 id 时先到先得，均为显示尺寸 2x 量级，
 /// 视觉无差；`edge` 只影响本次拉取的 downscale 目标，见 `load_thumb`）。
+/// `owner` 为 `None` 时完成后直接通知图片 entity（独立头像 / 灯箱路径）。
 pub(crate) fn subscribe_thumb(
     id: String,
     image: WeakEntity<AsyncImage>,
-    owner: WeakEntity<PostCardView>,
+    owner: Option<WeakEntity<PostCardView>>,
 ) -> bool {
-    subscribe(
-        id,
-        false,
-        Waiter {
-            image,
-            owner: Some(owner),
-        },
-    )
+    subscribe(id, false, Waiter { image, owner })
 }
 
 /// 首个请求者调用：登记原图（灯箱）等待。返回 `true` 时调用方须 `spawn` 起拉取。

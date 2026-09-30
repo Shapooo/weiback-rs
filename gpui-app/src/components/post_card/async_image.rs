@@ -45,7 +45,7 @@ impl AsyncImage {
         blob_id: Option<String>,
         size_px: f32,
         edge: Option<u32>,
-        owner: WeakEntity<PostCardView>,
+        owner: Option<WeakEntity<PostCardView>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let (state, natural) = match blob_id {
@@ -74,13 +74,10 @@ impl AsyncImage {
         }
     }
 
-    /// 头像加载（`edge` 固定，见 [`THUMB_EDGE_AVATAR`]）。
-    pub fn new_avatar(
-        blob_id: Option<String>,
-        owner: WeakEntity<PostCardView>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::new(blob_id, AVATAR_PX, Some(THUMB_EDGE_AVATAR), owner, cx)
+    /// 独立头像加载（无所属卡片，完成时直接通知本 entity；
+    /// 与卡片头像同一档位、共用缩略图缓存）。
+    pub fn new_avatar_single(blob_id: Option<String>, cx: &mut Context<Self>) -> Self {
+        Self::new(blob_id, AVATAR_PX, Some(THUMB_EDGE_AVATAR), None, cx)
     }
 
     /// 内容缩略图加载（`edge` 固定，见 [`THUMB_EDGE_CONTENT`]）。
@@ -89,7 +86,13 @@ impl AsyncImage {
         owner: WeakEntity<PostCardView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(blob_id, THUMBNAIL_PX, Some(THUMB_EDGE_CONTENT), owner, cx)
+        Self::new(
+            blob_id,
+            THUMBNAIL_PX,
+            Some(THUMB_EDGE_CONTENT),
+            Some(owner),
+            cx,
+        )
     }
 
     /// 表情加载：本就 KB 级，免 downscale 直接透传。
@@ -98,7 +101,7 @@ impl AsyncImage {
         owner: WeakEntity<PostCardView>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(blob_id, EMOJI_PX, None, owner, cx)
+        Self::new(blob_id, EMOJI_PX, None, Some(owner), cx)
     }
 
     /// 是否已加载成图（角标叠加、头像直显的判定依据）。
