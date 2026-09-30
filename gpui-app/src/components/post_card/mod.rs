@@ -252,7 +252,7 @@ impl PostCardView {
         }
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let header = model::header_of(&self.info.post);
         let avatar_el: AnyElement = match self.avatar.read(cx).loaded_image() {
             Some(image) => Avatar::new()
@@ -260,6 +260,23 @@ impl PostCardView {
                 .name(header.name.clone())
                 .into_any_element(),
             None => Avatar::new().name(header.name.clone()).into_any_element(),
+        };
+        // 展开态点击头像 → 用户主页外链（经 [`isolated`] 截停，避免冒泡到弹窗 backdrop
+        // 导致误关；收起态保持裸区冒泡，由卡片级 `on_preview` 打开预览）。
+        let avatar_el: AnyElement = match (self.expanded, self.info.post.user.as_ref()) {
+            (true, Some(user)) => {
+                let uid = user.id;
+                let post_id = self.info.post.id as u64;
+                div()
+                    .id(("post-avatar", post_id))
+                    .cursor_pointer()
+                    .on_click(isolated(move |_, _, cx: &mut App| {
+                        cx.open_url(&format!("https://weibo.com/u/{uid}"));
+                    }))
+                    .child(avatar_el)
+                    .into_any_element()
+            }
+            _ => avatar_el,
         };
         h_flex()
             .gap_2()
@@ -495,7 +512,7 @@ impl Render for PostCardView {
                 .gap_2()
                 .items_start()
                 .justify_between()
-                .child(self.render_header(cx))
+                .child(self.render_header(window, cx))
                 .child(self.render_actions(window, cx)),
         );
         if self.confirm_delete {
