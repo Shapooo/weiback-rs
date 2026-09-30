@@ -44,21 +44,30 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
             })
     }));
 
+    let collapsed = app.sidebar_collapsed();
     let mut bar = Sidebar::new("weiback-sidebar")
-        .collapsed(app.sidebar_collapsed())
+        .collapsed(collapsed)
         .w(px(220.))
-        .header(
-            SidebarHeader::new().child(
-                h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(logo(20.))
-                    .child(div().font_bold().child("WeiBack-rs")),
-            ),
-        )
+        .header({
+            let header = SidebarHeader::new();
+            if collapsed {
+                // 窄栏（48px）：kit 不代收 header，只能应用侧分支；只留居中 logo。
+                header.child(h_flex().w_full().justify_center().child(logo(20.)))
+            } else {
+                header.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().font_bold().child("WEI"))
+                        .child(logo(20.))
+                        .child(div().font_bold().child("BACK")),
+                )
+            }
+        })
         .child(SidebarGroup::new("导航").child(menu));
-    // 下载列表回到左侧底部：有下载/排队才占位，平时不画。
-    if let Some(downloads) = app.task_monitor().read(cx).render_sidebar_downloads(cx) {
+    // 下载列表回到左侧底部：窄栏下无位可排（进度见底部状态栏），直接不画。
+    if !collapsed && let Some(downloads) = app.task_monitor().read(cx).render_sidebar_downloads(cx)
+    {
         bar = bar.footer(SidebarFooter::new().child(downloads));
     }
     bar
