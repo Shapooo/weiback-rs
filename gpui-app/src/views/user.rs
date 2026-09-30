@@ -26,8 +26,8 @@ enum LoginPhase {
     Phone,
     /// 已发送验证码，等待输入。
     Code { phone: String },
-    /// 已登录。
-    LoggedIn { user: User },
+    /// 已登录（`User` 体积大，装箱避免枚举膨胀）。
+    LoggedIn { user: Box<User> },
 }
 
 pub struct UserView {
@@ -142,7 +142,9 @@ impl UserView {
                     Ok(user) => {
                         let name = user.screen_name.clone();
                         done.update(cx, |v, cx| {
-                            v.phase = LoginPhase::LoggedIn { user };
+                            v.phase = LoginPhase::LoggedIn {
+                                user: Box::new(user),
+                            };
                             v.busy = false;
                             cx.notify();
                         });
@@ -182,7 +184,9 @@ fn spawn_login_state(
                 Ok(Some(user)) => {
                     debug!("session restored: {} ({})", user.screen_name, user.id);
                     let _ = view.update(cx, |v, cx| {
-                        v.phase = LoginPhase::LoggedIn { user };
+                        v.phase = LoginPhase::LoggedIn {
+                            user: Box::new(user),
+                        };
                         v.busy = false;
                         cx.notify();
                     });
@@ -216,7 +220,9 @@ impl Render for UserView {
             LoginPhase::Checking => div().child("正在查询登录状态…").into_any_element(),
             LoginPhase::Phone => self.render_phone(window, cx),
             LoginPhase::Code { phone } => self.render_code(phone.clone(), window, cx),
-            LoginPhase::LoggedIn { user } => self.render_logged_in(user.clone(), window, cx),
+            LoginPhase::LoggedIn { user } => {
+                self.render_logged_in(user.as_ref().clone(), window, cx)
+            }
         };
         h_flex()
             .justify_center()

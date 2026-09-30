@@ -260,8 +260,12 @@ impl TaskManager {
 
     /// Retrieves all recorded task errors and clears the internal list.
     ///
+    /// Test-only observation point for `report_task_error` (production
+    /// surfaces errors through the registered listener instead).
+    ///
     /// # Returns
     /// A `Result` containing a `Vec` of `TaskError`s.
+    #[cfg(test)]
     pub fn get_and_clear_task_errors(&self) -> Result<Vec<TaskError>> {
         let mut errors = self.task_errors.lock()?;
         let ret = errors.drain(..).collect();

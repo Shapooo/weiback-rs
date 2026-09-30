@@ -3,7 +3,9 @@ use sqlx::SqlitePool;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct OldPictureRecord {
-    #[allow(unused)]
+    // `id` is only used to satisfy the `SELECT p.id` column mapping;
+    // the migration logic itself only needs `url`/`blob`.
+    #[allow(dead_code)]
     pub id: String,
     pub url: String,
     pub uid: Option<i64>,

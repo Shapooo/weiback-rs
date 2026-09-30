@@ -22,22 +22,13 @@ fn default_version() -> u32 {
 }
 
 /// 前端自己的配置项：新增 UI 偏好时往这里加字段（均需 `#[serde(default)]` 兼容老文件）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// 暗色模式（此前为纯内存状态，现持久化）。
     pub dark_mode: bool,
     /// 侧边栏折叠状态。
     pub sidebar_collapsed: bool,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        Self {
-            dark_mode: false,
-            sidebar_collapsed: false,
-        }
-    }
 }
 
 /// 应用大配置：后端配置 + 前端配置。

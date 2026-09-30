@@ -57,13 +57,6 @@ pub enum BackendCommand {
     LoginState {
         reply: Reply<Option<User>>,
     },
-    GetMyUid {
-        reply: Reply<String>,
-    },
-    GetUsernameById {
-        uid: i64,
-        reply: Reply<Option<String>>,
-    },
     SearchUsers {
         prefix: String,
         reply: Reply<Vec<User>>,
@@ -84,6 +77,9 @@ pub enum BackendCommand {
         id: String,
         reply: Reply<Option<Vec<u8>>>,
     },
+    // Reserved for the upcoming live-photo video playback (see TODO.md);
+    // no UI caller yet.
+    #[allow(dead_code)]
     GetVideoBlob {
         url: String,
         reply: Reply<Option<Vec<u8>>>,
@@ -150,11 +146,10 @@ pub enum BackendEvent {
     DownloaderStatus(DownloaderStatus),
 }
 
-/// 后端生命周期状态，对应 Tauri 版 `BackendStatus`。
+/// 后端生命周期状态（同步初始化，只有成功 / 失败两种结果）。
 #[derive(Debug, Clone)]
 pub enum BackendStatus {
-    Uninitialized,
-    Running { warning: Option<String> },
+    Running,
     Error { message: String },
 }
 
@@ -187,13 +182,6 @@ impl BackendClient {
         self.call(|reply| BackendCommand::LoginState { reply })
             .await
     }
-    pub async fn get_my_uid(&self) -> BackendResult<String> {
-        self.call(|reply| BackendCommand::GetMyUid { reply }).await
-    }
-    pub async fn get_username_by_id(&self, uid: i64) -> BackendResult<Option<String>> {
-        self.call(|reply| BackendCommand::GetUsernameById { uid, reply })
-            .await
-    }
     pub async fn search_users(&self, prefix: String) -> BackendResult<Vec<User>> {
         self.call(|reply| BackendCommand::SearchUsers { prefix, reply })
             .await
@@ -214,6 +202,9 @@ impl BackendClient {
         self.call(|reply| BackendCommand::GetPictureBlob { id, reply })
             .await
     }
+    // Reserved for the upcoming live-photo video playback (see TODO.md);
+    // no UI caller yet.
+    #[allow(dead_code)]
     pub async fn get_video_blob(&self, url: String) -> BackendResult<Option<Vec<u8>>> {
         self.call(|reply| BackendCommand::GetVideoBlob { url, reply })
             .await
@@ -336,13 +327,6 @@ async fn actor_loop(
             BackendCommand::LoginState { reply } => {
                 wait_session_ready(&mut session_ready).await;
                 respond(reply, core.login_state().await)
-            }
-            BackendCommand::GetMyUid { reply } => {
-                wait_session_ready(&mut session_ready).await;
-                respond(reply, core.get_my_uid())
-            }
-            BackendCommand::GetUsernameById { uid, reply } => {
-                respond(reply, core.get_username_by_id(uid).await)
             }
             BackendCommand::SearchUsers { prefix, reply } => respond(
                 reply,
@@ -542,7 +526,7 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
         let _ = restore_tx.send(true);
     });
 
-    let status = BackendStatus::Running { warning: None };
+    let status = BackendStatus::Running;
     let client = BackendClient { cmd_tx };
     cx.set_global(client.clone());
     info!("backend actor initialized");

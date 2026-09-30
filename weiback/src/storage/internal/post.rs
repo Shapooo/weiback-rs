@@ -214,17 +214,10 @@ impl TryInto<Post> for PostInternal {
 }
 
 /// Checks the unfavorited status of a post from the `favorited_posts` table.
-/// This function is primarily for internal use and testing.
 ///
-/// # Arguments
-///
-/// * `executor` - A database executor.
-/// * `id` - The ID of the post to check.
-///
-/// # Returns
-///
-/// A `Result` containing `Option<bool>`. `Some(true)` if unfavorited, `Some(false)` if favorited, `None` if not found.
-#[allow(unused)]
+/// Test-only helper: production code tracks this via `mark_post_*` /
+/// `get_posts_id_to_unfavorite` instead.
+#[cfg(test)]
 async fn check_unfavorited<'e, E>(executor: E, id: i64) -> Result<Option<bool>>
 where
     E: Executor<'e, Database = Sqlite>,

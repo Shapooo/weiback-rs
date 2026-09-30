@@ -130,32 +130,6 @@ impl Core {
         self.task_manager.get_current()
     }
 
-    /// Collects and removes all non-fatal task errors (e.g., download failures).
-    ///
-    /// This should be called periodically by the UI to report issues to the user.
-    pub fn get_and_clear_task_errors(&self) -> Result<Vec<TaskError>> {
-        self.task_manager.get_and_clear_task_errors()
-    }
-
-    /// Gets the Weibo UID of the currently logged-in user.
-    ///
-    /// # Errors
-    /// Returns an error if no active session is found.
-    pub fn get_my_uid(&self) -> Result<String> {
-        Ok(self.sdk_api_client.session()?.uid.clone())
-    }
-
-    /// Retrieves a user's screen name from local storage by their UID.
-    ///
-    /// # Arguments
-    /// * `uid` - The unique identifier of the user.
-    pub async fn get_username_by_id(&self, uid: i64) -> Result<Option<String>> {
-        self.task_handler
-            .get_user(uid)
-            .await
-            .map(|opt| opt.map(|u| u.screen_name))
-    }
-
     /// Searches for users in local storage whose screen name starts with the given prefix.
     pub async fn search_users_by_screen_name_prefix(&self, prefix: &str) -> Result<Vec<User>> {
         self.task_handler

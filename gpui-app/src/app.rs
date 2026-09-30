@@ -168,7 +168,7 @@ impl WeibackApp {
     fn render_backend_state(&self, cx: &App) -> AnyElement {
         let row = h_flex().items_center().gap_1();
         match &self.backend_status {
-            BackendStatus::Running { .. } => row
+            BackendStatus::Running => row
                 .child(Icon::new(IconName::Check).xsmall())
                 .child("已连接")
                 .into_any_element(),
@@ -176,10 +176,6 @@ impl WeibackApp {
                 .text_color(cx.theme().danger)
                 .child(Icon::new(IconName::TriangleAlert).xsmall())
                 .child("后端异常")
-                .into_any_element(),
-            BackendStatus::Uninitialized => row
-                .child(Icon::new(IconName::Hourglass).xsmall())
-                .child("未就绪")
                 .into_any_element(),
         }
     }

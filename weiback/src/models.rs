@@ -18,8 +18,6 @@ pub mod url_struct;
 pub mod user;
 pub mod video;
 
-mod build_comments;
-
 pub use common::{HugeInfo, Orientation, PicInfoDetail, PicInfoItemSimple, VideoInfo};
 pub use err_response::ErrResponse;
 pub use mix_media_info::{MixMediaInfo, MixMediaInfoItem};

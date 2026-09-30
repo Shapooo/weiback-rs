@@ -47,11 +47,10 @@ fn main() {
         // 后端 Actor 初始化：失败只记状态，UI 仍可打开（各视图调用时再上屏错误）。
         let mut init = backend::init_backend(cx);
         match &init.status {
-            backend::BackendStatus::Running { .. } => tracing::info!("backend running"),
+            backend::BackendStatus::Running => tracing::info!("backend running"),
             backend::BackendStatus::Error { message } => {
                 tracing::error!("backend init failed: {message}")
             }
-            backend::BackendStatus::Uninitialized => {}
         }
 
         // 关闭拦截：空闲直接退，有 pending 任务/下载先弹确认框
