@@ -48,13 +48,24 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev pkg-config
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-xcb-dev libxcb1-dev pkg-config libturbojpeg-dev
+
+      - name: install dependencies (macos only)
+        if: matrix.os == 'macos-latest'
+        run: brew install pkg-config jpeg-turbo
 
       - name: install NSIS (windows only, if missing)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y }
+
+      - name: install nasm (windows only, turbojpeg vendored needs it for SIMD)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) { choco install nasm -y }
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) { choco install cmake -y }
 
       - name: install cargo-packager
         run: cargo install cargo-packager --version "0.11" --locked

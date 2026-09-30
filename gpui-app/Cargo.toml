@@ -30,8 +30,6 @@ chrono = { workspace = true }
 
 reqwest = { workspace = true }
 image = { workspace = true }
-turbojpeg = { workspace = true }
-
 anyhow = { workspace = true }
 lru = "0.18"
 
@@ -77,3 +75,18 @@ installerIcon = "assets/icons/icon.ico"
 installMode = "currentUser"
 languages = ["SimpChinese", "English"]
 displayLanguageSelector = true
+
+# JPEG 缩放解码（ 第四方依赖，二选一，Rust 代码侧同一 API 无需 cfg）：
+# - unix：链系统 libturbojpeg（构建快、无需 nasm）。
+#   Debian/Ubuntu：sudo apt install -y pkg-config libturbojpeg-dev
+#   macOS：brew install pkg-config jpeg-turbo
+# - windows：vendored 自编译 bundled 副本，无需系统库；
+#   需 cmake + nasm + MSVC（choco install cmake nasm -y）。
+[target.'cfg(unix)'.dependencies]
+turbojpeg = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# 直接声明（不用 workspace）：要 vendored 默认特性（cmake 自编译），与 unix 的
+# 系统库变体不同，workspace 继承做不到“同名换特性”，只能分开写。版本要求同为 "1"，
+# lock 里仍统一为同一版本。
+turbojpeg = "1"
