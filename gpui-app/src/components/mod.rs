@@ -6,6 +6,7 @@ pub mod post_card;
 pub mod rich_text;
 pub mod sidebar;
 pub mod task_monitor;
+pub mod thumb_disk;
 pub mod ui;
 pub mod user_avatar;
 pub mod user_selector;

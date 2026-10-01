@@ -32,6 +32,7 @@ use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener}
 use weiback::models::User;
 
 use crate::components::task_monitor::{FADE_TICK, TaskMonitor};
+use crate::components::thumb_disk::{self, ThumbCacheSettings};
 use crate::config as app_config;
 
 /// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
@@ -131,6 +132,11 @@ pub enum BackendCommand {
     /// 持久化前端 `ui.dark_mode`（actor 串行写盘，UI 线程不直接写文件）。
     SetDarkMode {
         dark: bool,
+        reply: Reply<()>,
+    },
+    /// 持久化前端缩略图缓存设置（`ui` 节三项 + 刷新 `thumb_disk` 运行时快照）。
+    SetThumbCache {
+        settings: ThumbCacheSettings,
         reply: Reply<()>,
     },
     GetCurrentTask {
@@ -261,6 +267,10 @@ impl BackendClient {
     }
     pub async fn set_dark_mode(&self, dark: bool) -> BackendResult<()> {
         self.call(|reply| BackendCommand::SetDarkMode { dark, reply })
+            .await
+    }
+    pub async fn set_thumb_cache(&self, settings: ThumbCacheSettings) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::SetThumbCache { settings, reply })
             .await
     }
     pub async fn get_current_task(&self) -> BackendResult<Option<Task>> {
@@ -416,6 +426,14 @@ async fn actor_loop(
                 reply,
                 app_config::update_dark_mode_on_disk(dark).map_err(from_sync),
             ),
+            BackendCommand::SetThumbCache { settings, reply } => {
+                let r = (|| {
+                    app_config::update_thumb_cache_on_disk(&settings).map_err(from_sync)?;
+                    thumb_disk::apply_settings(settings);
+                    Ok(())
+                })();
+                respond(reply, r)
+            }
             BackendCommand::GetCurrentTask { reply } => {
                 respond(reply, core.get_current_task().await)
             }
@@ -477,6 +495,11 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
         None,
         cx,
     );
+
+    // 缩略图磁盘缓存的运行时快照 + Global（设置页初值来源；Core 成败不影响）。
+    let thumb_settings = ThumbCacheSettings::from(&app_cfg.ui);
+    thumb_disk::apply_settings(thumb_settings.clone());
+    cx.set_global(thumb_settings);
 
     let handle = tokio_handle();
     let _guard = handle.enter();

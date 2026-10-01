@@ -10,6 +10,7 @@
 //! - 暗色模式开关即时调 `Theme::change` 切换，并经 `set_dark_mode` 持久化到大配置 `ui` 节；
 //! - 后端错误与数字解析错误经 `Notification` 上屏。
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
@@ -28,6 +29,7 @@ use weiback::config::Config;
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
+use crate::components::thumb_disk::ThumbCacheSettings;
 
 mod ops;
 use ops::{QUALITY_DEFS, quality_to_idx, spawn_load};
@@ -50,6 +52,11 @@ pub struct SettingsView {
     dark_mode: bool,
     download_pics: bool,
     static_html: bool,
+    /// 缩略图磁盘缓存（`ui` 节，经 `set_thumb_cache` 单独持久化，与核心保存同按钮提交）。
+    thumb_enabled: bool,
+    thumb_dir_input: Entity<InputState>,
+    thumb_max_input: Entity<InputState>,
+    thumb_snapshot: Option<ThumbCacheSettings>,
     /// 上次加载/保存的快照；`None` = 尚未加载成功。
     snapshot: Option<Config>,
     pub(crate) load_error: Option<String>,
@@ -62,6 +69,13 @@ impl SettingsView {
         let text = |window: &mut Window, cx: &mut Context<Self>, ph: &str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
+        // 缩略图设置的初值：启动时 `init_backend` 已按磁盘值设好 Global。
+        let thumb_init: ThumbCacheSettings = cx
+            .try_global::<ThumbCacheSettings>()
+            .cloned()
+            .unwrap_or_default();
+        let thumb_dir_text = thumb_init.dir.to_string_lossy().into_owned();
+        let thumb_max_text = thumb_init.max_mb.to_string();
         let this = Self {
             per_html_input: text(window, cx, "默认 200"),
             adv_backup_interval: text(window, cx, "默认 3"),
@@ -86,12 +100,23 @@ impl SettingsView {
             dark_mode: cx.theme().mode.is_dark(),
             download_pics: true,
             static_html: false,
+            thumb_enabled: thumb_init.enabled,
+            thumb_dir_input: text(window, cx, "点击右侧“选择…”或手动输入"),
+            thumb_max_input: text(window, cx, "默认 512"),
+            thumb_snapshot: Some(thumb_init),
             snapshot: None,
             load_error: None,
             saving: false,
             _subs: Vec::new(),
         };
         let mut this = this;
+        // 输入框初值回填（与 `apply_config` 同模式；空目录 = 用默认）。
+        cx.update_entity(&this.thumb_dir_input.clone(), |s, cx| {
+            s.set_value(thumb_dir_text, window, cx);
+        });
+        cx.update_entity(&this.thumb_max_input.clone(), |s, cx| {
+            s.set_value(thumb_max_text, window, cx);
+        });
         this._subs.push(cx.subscribe_in(
             &this.quality_select,
             window,
@@ -164,6 +189,11 @@ impl SettingsView {
         this.static_html
     }
 
+    fn flip_thumb_enabled(this: &mut Self, _cx: &mut App) -> bool {
+        this.thumb_enabled = !this.thumb_enabled;
+        this.thumb_enabled
+    }
+
     /// 将快照写入表单（含各输入框与清晰度下拉）。
     pub(crate) fn apply_config(
         &mut self,
@@ -218,9 +248,22 @@ impl SettingsView {
         if let Some(cfg) = self.snapshot.clone() {
             self.apply_config(cfg, window, cx);
         }
+        if let Some(thumb) = self.thumb_snapshot.clone() {
+            self.thumb_enabled = thumb.enabled;
+            let dir_text = thumb.dir.to_string_lossy().into_owned();
+            let max_text = thumb.max_mb.to_string();
+            cx.update_entity(&self.thumb_dir_input.clone(), |s, cx| {
+                s.set_value(dir_text, window, cx);
+            });
+            cx.update_entity(&self.thumb_max_input.clone(), |s, cx| {
+                s.set_value(max_text, window, cx);
+            });
+            cx.notify();
+        }
     }
 
     /// 保存按钮逻辑：收集 → 校验 → Actor 落盘 → 刷新快照。闭包里只调它。
+    /// 核心 `Config` 与缩略图设置同按钮提交：先存核心，成功再存缩略图。
     fn save_config(
         &mut self,
         window_handle: gpui_kit::AnyWindowHandle,
@@ -235,17 +278,32 @@ impl SettingsView {
                 return;
             }
         };
+        let thumb = match self.collect_thumb(cx) {
+            Ok(thumb) => thumb,
+            Err(msg) => {
+                warn!("save thumb cache config rejected: {msg}");
+                notify_error(window, cx, "缩略图缓存设置有误", &msg);
+                return;
+            }
+        };
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         self.saving = true;
         cx.notify();
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.set_config(cfg.clone()).await;
+            let result = match client.set_config(cfg.clone()).await {
+                Ok(()) => client
+                    .set_thumb_cache(thumb.clone())
+                    .await
+                    .map(|()| (cfg, thumb)),
+                Err(e) => Err(e),
+            };
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
-                    Ok(()) => {
+                    Ok((cfg, thumb)) => {
                         done.update(cx, |v, cx| {
                             v.snapshot = Some(cfg);
+                            v.thumb_snapshot = Some(thumb);
                             v.saving = false;
                             cx.notify();
                         });
@@ -285,7 +343,7 @@ impl SettingsView {
             return true;
         }
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
-        text(&self.per_html_input) != base.posts_per_html.to_string()
+        if text(&self.per_html_input) != base.posts_per_html.to_string()
             || text(&self.adv_backup_interval) != base.backup_task_interval.as_secs().to_string()
             || text(&self.adv_other_interval) != base.other_task_interval.as_secs().to_string()
             || text(&self.adv_fetch_count) != base.posts_count.to_string()
@@ -293,14 +351,52 @@ impl SettingsView {
             || text(&self.adv_timeout) != base.sdk_config.timeout.as_secs().to_string()
             || text(&self.adv_pic_path) != base.picture_path.to_string_lossy()
             || text(&self.adv_video_path) != base.video_path.to_string_lossy()
+        {
+            return true;
+        }
+        // 缩略图三项（快照缺失视为干净，保存成功后才有快照）。
+        if let Some(thumb) = self.thumb_snapshot.as_ref() {
+            if self.thumb_enabled != thumb.enabled {
+                return true;
+            }
+            let snap_dir = thumb.dir.to_string_lossy().into_owned();
+            if text(&self.thumb_dir_input) != snap_dir
+                || text(&self.thumb_max_input) != thumb.max_mb.to_string()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// 从表单收集缩略图设置（空目录 = 用默认，失败返回中文原因）。
+    fn collect_thumb(&self, cx: &App) -> Result<ThumbCacheSettings, String> {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
+        let max_raw = text(&self.thumb_max_input);
+        let max_mb = max_raw
+            .parse::<u64>()
+            .map_err(|_| format!("缓存上限必须是数字（MB），当前值：{max_raw:?}"))?;
+        if max_mb == 0 {
+            return Err("缓存上限必须大于 0（MB）".to_string());
+        }
+        let dir_raw = text(&self.thumb_dir_input);
+        if dir_raw.is_empty() {
+            return Err("缓存目录不能为空".to_string());
+        }
+        Ok(ThumbCacheSettings {
+            enabled: self.thumb_enabled,
+            dir: PathBuf::from(dir_raw),
+            max_mb,
+        })
     }
 }
 
-/// 路径选择目标（图片 / 视频保存路径）。
+/// 路径选择目标（图片 / 视频保存路径 / 缩略图缓存目录）。
 #[derive(Clone, Copy)]
 enum PathField {
     Picture,
     Video,
+    ThumbCache,
 }
 
 impl PathField {
@@ -308,6 +404,7 @@ impl PathField {
         match self {
             PathField::Picture => "选择图片保存路径",
             PathField::Video => "选择视频保存路径",
+            PathField::ThumbCache => "选择缩略图缓存目录",
         }
     }
 }
@@ -347,6 +444,7 @@ impl SettingsView {
                         let input = match field {
                             PathField::Picture => &v.adv_pic_path,
                             PathField::Video => &v.adv_video_path,
+                            PathField::ThumbCache => &v.thumb_dir_input,
                         };
                         cx.update_entity(input, |s, cx| {
                             s.set_value(dir_str, window, cx);
@@ -531,6 +629,46 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// 缩略图缓存：开关 + 目录 + 配额，随核心设置同按钮保存。
+    fn render_thumb_cache(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let thumb_view = view.clone();
+        let dir_input = self.thumb_dir_input.clone();
+        v_flex()
+            .gap_3()
+            .child(Self::switch_row(
+                "thumb-cache-enabled",
+                "启用缩略图磁盘缓存（冷启动免重新解码）",
+                self.thumb_enabled,
+                &view,
+                Self::flip_thumb_enabled,
+            ))
+            .child(
+                field().label("缓存目录").child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&dir_input)))
+                        .child(Button::new("browse-thumb-dir").label("选择…").on_click(
+                            move |_, window, cx: &mut App| {
+                                Self::browse_path(
+                                    &thumb_view,
+                                    PathField::ThumbCache,
+                                    window.window_handle(),
+                                    cx,
+                                );
+                            },
+                        )),
+                ),
+            )
+            .child(
+                field()
+                    .label("缓存上限（MB）")
+                    .description("超限时按修改时间从旧到新自动修剪；实际清理去“数据维护”页")
+                    .child(Input::new(&self.thumb_max_input)),
+            )
+            .into_any_element()
+    }
+
     /// 底部重置 / 保存按钮行：表单不脏或保存中时禁用（对标 Tauri 版 `isChanged`）。
     fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
@@ -608,6 +746,8 @@ impl Render for SettingsView {
 
         let advanced_grid = self.render_advanced(window, cx);
 
+        let thumb_cache = self.render_thumb_cache(cx);
+
         let actions = self.render_actions(window, cx);
 
         h_flex()
@@ -634,6 +774,11 @@ impl Render for SettingsView {
                                         ))
                                         .child(advanced_grid),
                                 ),
+                            )
+                            .child(
+                                GroupBox::new()
+                                    .title("缩略图缓存")
+                                    .child(thumb_cache),
                             )
                             .child(actions),
                     ),

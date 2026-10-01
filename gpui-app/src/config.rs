@@ -21,14 +21,46 @@ fn default_version() -> u32 {
     APP_CONFIG_VERSION
 }
 
-/// 前端自己的配置项：新增 UI 偏好时往这里加字段（均需 `#[serde(default)]` 兼容老文件）。
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+use crate::components::thumb_disk::{ThumbCacheSettings, default_thumb_dir};
+
+/// 前端自己的配置项：新增 UI 偏好时往这里加字段（均需 `#[serde(default)]` 兼容老文件；
+/// 非零值默认的字段要再配 `default = "..."`，否则老文件缺键会落到类型零值）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// 暗色模式（此前为纯内存状态，现持久化）。
     pub dark_mode: bool,
     /// 侧边栏折叠状态。
     pub sidebar_collapsed: bool,
+    /// 缩略图磁盘缓存开关（默认开；关了只停读停写，旧文件留着可手动清理）。
+    #[serde(default = "default_thumb_enabled")]
+    pub thumb_cache_enabled: bool,
+    /// 缩略图缓存目录（恒为具体路径；老配置缺键时由 serde 默认补齐）。
+    #[serde(default = "default_thumb_dir")]
+    pub thumb_cache_dir: PathBuf,
+    /// 缩略图缓存配额（MB，默认 512；超限按 mtime 从旧到新修剪）。
+    #[serde(default = "default_thumb_max_mb")]
+    pub thumb_cache_max_mb: u64,
+}
+
+fn default_thumb_enabled() -> bool {
+    true
+}
+
+fn default_thumb_max_mb() -> u64 {
+    512
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            dark_mode: false,
+            sidebar_collapsed: false,
+            thumb_cache_enabled: default_thumb_enabled(),
+            thumb_cache_dir: default_thumb_dir(),
+            thumb_cache_max_mb: default_thumb_max_mb(),
+        }
+    }
 }
 
 /// 应用大配置：后端配置 + 前端配置。
@@ -141,5 +173,14 @@ pub fn update_core_on_disk(core: &CoreConfig) -> anyhow::Result<()> {
 pub fn update_dark_mode_on_disk(dark: bool) -> anyhow::Result<()> {
     let mut app = load()?;
     app.ui.dark_mode = dark;
+    save(&app)
+}
+
+/// 仅替换 `ui` 节的缩略图缓存三项，供 actor 线程调用（`SetThumbCache`）。
+pub fn update_thumb_cache_on_disk(settings: &ThumbCacheSettings) -> anyhow::Result<()> {
+    let mut app = load()?;
+    app.ui.thumb_cache_enabled = settings.enabled;
+    app.ui.thumb_cache_dir = settings.dir.clone();
+    app.ui.thumb_cache_max_mb = settings.max_mb;
     save(&app)
 }

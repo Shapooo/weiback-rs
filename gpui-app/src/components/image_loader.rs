@@ -9,7 +9,8 @@
 //!   再交给框架；动图（GIF/WebP）与表情原样透传（小且框架负责动画）。
 //!   注意全量 JPEG 解码本身省不掉（`image` 必须先全解才能缩小），赢的是下游：
 //!   框架解码/上传/显存全按 KB 级走，且计算发生在 blocking 池而非 UI 线程。
-//!   免缩略图的冷启动重复解码靠后端磁盘持久化消除（TODO 阶段 5-4，本阶段不动后端）。
+//!   冷启动重复解码由前端磁盘缓存消除（见 `thumb_disk`，方案 A 懒生成：
+//!   内存未命中先试磁盘，磁盘未命中才走 Actor 取原图并顺手落盘）。
 //!
 //! - 只跑在 GPUI 前台执行器上（`Mutex` 仅作 `Sync` 容器，与 `image_cache` 同理）。
 //! - [`BackendClient`] 的 `get_picture_blob` await 不占 UI 线程（挂起即让出）。
@@ -27,6 +28,7 @@ use crate::components::image_cache::{
     CachedImage, cached_full, cached_thumb, store_full, store_thumb,
 };
 use crate::components::post_card::{AsyncImage, PostCardView};
+use crate::components::thumb_disk;
 
 /// 批量刷新的尾缘窗口：散落在串行 fetch 各完成点（~10ms 间隔）的回填合并为一次重排。
 const BATCH_DELAY: Duration = Duration::from_millis(60);
@@ -263,40 +265,57 @@ fn make_thumb(bytes: Vec<u8>, edge: u32) -> Option<ThumbOut> {
     })
 }
 
-/// 缩略图拉取全流程（调用方在 `cx.spawn` 延续里调）：fetch → 按需后台 downscale。
-/// 动图（GIF/WebP）、免缩略图（`edge` 为空）、已够小的图直接透传原字节。
+/// 缩略图拉取全流程（调用方在 `cx.spawn` 延续里调）：内存未命中后，
+/// 先试磁盘缓存（命中即省一次 Actor 往返），未命中才取原图 → 按需后台
+/// downscale → 顺手落盘（fire-and-forget，不挡回填）。
+/// 动图（GIF/WebP）、免缩略图（`edge` 为空）、已够小的图直接透传原字节
+/// （透传产物同样落盘：同 id 单文件，先到先得，与内存语义一致）。
 pub(crate) async fn load_thumb(
     client: &BackendClient,
     id: &str,
     edge: Option<u32>,
 ) -> Option<ThumbOut> {
+    if let Some(bytes) = thumb_disk::read(id).await {
+        return process_bytes(&bytes, edge).await;
+    }
     let bytes = fetch_bytes(client, id).await?;
-    let sniffed = image::guess_format(&bytes).ok()?;
+    let out = process_bytes(&bytes, edge).await;
+    if let Some(o) = out.as_ref() {
+        thumb_disk::spawn_write(id.to_string(), o.bytes.clone(), o.format);
+    }
+    out
+}
+
+/// 对一份原图字节做缩略决策：动图透传、小图免重编码、大图后台 downscale。
+/// 磁盘命中与 Actor 拉取走同一函数，结果一致。
+async fn process_bytes(bytes: &[u8], edge: Option<u32>) -> Option<ThumbOut> {
+    let sniffed = image::guess_format(bytes).ok()?;
     let passthrough_kind =
         edge.is_none() || matches!(sniffed, image::ImageFormat::Gif | image::ImageFormat::WebP);
     if passthrough_kind {
-        let dims = image_dims(&bytes);
+        let dims = image_dims(bytes);
         return kit_format(sniffed).map(|format| ThumbOut {
-            bytes,
+            bytes: bytes.to_vec(),
             format,
             full_dims: dims,
         });
     }
     let edge = edge.unwrap_or(u32::MAX);
     // 文件头尺寸已够小：免重编码透传（省一次 JPEG 编解码）。
-    if let Some((w, h)) = image_dims(&bytes)
+    if let Some((w, h)) = image_dims(bytes)
         && w <= edge as f32
         && h <= edge as f32
     {
         return kit_format(sniffed).map(|format| ThumbOut {
-            bytes,
+            bytes: bytes.to_vec(),
             format,
             full_dims: Some((w, h)),
         });
     }
-    debug!("thumb downscale: id={id} bytes={} edge={edge}", bytes.len());
+    debug!("thumb downscale: bytes={} edge={edge}", bytes.len());
+    let owned = bytes.to_vec();
     tokio_handle()
-        .spawn_blocking(move || make_thumb(bytes, edge))
+        .spawn_blocking(move || make_thumb(owned, edge))
         .await
         .ok()?
 }
