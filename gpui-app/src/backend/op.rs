@@ -236,6 +236,24 @@ impl BackendOp for GetPictureBlob {
     }
 }
 
+/// livephoto 视频的本地绝对路径（播放器直接读文件，不搬字节）。
+pub struct GetVideoPath {
+    pub url: String,
+}
+
+#[async_trait]
+impl BackendOp for GetVideoPath {
+    type Output = Option<String>;
+    fn name(&self) -> &'static str {
+        "GetVideoPath"
+    }
+    async fn execute(self, core: &Core) -> WResult<Option<String>> {
+        core.get_video_path(&self.url)
+            .await
+            .map(|o| o.map(|p| p.to_string_lossy().into_owned()))
+    }
+}
+
 // ============================ 长任务 ============================
 
 /// 启动一个长任务：入队即返回，进度与错误走 [`super::BackendEvent`]。

@@ -9,6 +9,8 @@ path = "src/main.rs"
 
 [dependencies]
 weiback = { path = "../weiback" }
+# livephoto 播放内核（ffmpeg 子进程 → RGBA 帧），与 UI 无关
+weiback-player = { path = "../weiback-player" }
 
 # 后端命令对象：trait 里写 async fn；panic 监督用 FutureExt::catch_unwind。
 async-trait = { workspace = true }

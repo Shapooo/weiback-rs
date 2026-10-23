@@ -31,6 +31,6 @@ pub use error::BackendError;
 pub use op::BackendOp;
 pub use op::{
     ClearFailedMedia, DeletePost, GetConfig, GetCurrentTask, GetPictureBlob, GetSmsCode,
-    ListFailedMedia, Login, LoginState, QueryPosts, RebackupPost, SaveConfig, SearchUsers,
-    SetDarkMode, StartTask,
+    GetVideoPath, ListFailedMedia, Login, LoginState, QueryPosts, RebackupPost, SaveConfig,
+    SearchUsers, SetDarkMode, StartTask,
 };

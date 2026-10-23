@@ -11,3 +11,4 @@ pub mod thumb_disk;
 pub mod ui;
 pub mod user_avatar;
 pub mod user_selector;
+pub mod video_player;
