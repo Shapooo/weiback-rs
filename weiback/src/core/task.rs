@@ -49,6 +49,8 @@ pub enum TaskRequest {
     RebackupMissingImages(PostQuery),
     /// Clean up invalid pictures (e.g., "image deleted" placeholders).
     CleanupInvalidPictures,
+    /// Retry media that previously failed to download.
+    RetryFailedMedia(RetryFailedMediaOptions),
 }
 
 impl TaskRequest {
@@ -64,8 +66,17 @@ impl TaskRequest {
             TaskRequest::RebackupPosts(_) => 0,
             TaskRequest::RebackupMissingImages(_) => 0,
             TaskRequest::CleanupInvalidPictures => 0,
+            TaskRequest::RetryFailedMedia(_) => 0,
         }
     }
+}
+
+/// Options for retrying the media listed in the failed-media file.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RetryFailedMediaOptions {
+    /// Only retry these keys ([`crate::media_failure::MediaSpec::key`]);
+    /// `None` or empty = every entry in the list.
+    pub urls: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

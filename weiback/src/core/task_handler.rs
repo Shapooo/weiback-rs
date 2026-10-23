@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use futures::{
@@ -24,7 +25,7 @@ use super::post_processer::PostProcesser;
 use super::task::{
     BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions,
     CleanupPicturesOptions, DeletePostOptions, ExportJobOptions, PaginatedPostInfo, PostQuery,
-    ResolutionPolicy, TaskContext,
+    ResolutionPolicy, RetryFailedMediaOptions, TaskContext,
 };
 use super::task_manager::{TaskError, TaskErrorType};
 use crate::emoji_map::EmojiMap;
@@ -32,8 +33,9 @@ use crate::error::{Error, Result};
 use crate::exporter::Exporter;
 use crate::html_generator::HTMLGenerator;
 use crate::image_validator::{ImageStatus, ImageValidator};
-use crate::media_downloader::MediaDownloader;
-use crate::models::{Picture, PictureMeta, User};
+use crate::media_downloader::{MAX_CONCURRENT_DOWNLOADS, MediaDownloader};
+use crate::media_failure::{FailedMediaEntry, FailedMediaStore, MediaSpec};
+use crate::models::{Picture, PictureMeta, User, Video};
 use crate::storage::Storage;
 use crate::utils::{make_page_name, pic_url_to_id};
 use crate::{
@@ -166,8 +168,9 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         );
 
         // Using task_id 0 as this is not a user-initiated task with progress tracking.
+        let spec = MediaSpec::from_picture(&PictureMeta::avatar(avatar_url.as_str(), user_id)?);
         self.downloader
-            .download_media(ctx, &avatar_url, callback)
+            .download_media(ctx, spec, callback)
             .await?;
 
         Ok(())
@@ -757,6 +760,153 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         info!("Finished re-backup missing images task");
         Ok(())
+    }
+
+    // ================= failed media (manual download retries) =================
+
+    /// Reads the persisted failed-media list (newest first).
+    pub async fn list_failed_media(&self, ctx: &TaskContext) -> Result<Vec<FailedMediaEntry>> {
+        FailedMediaStore::new(ctx.config.failed_media_path())
+            .list()
+            .await
+    }
+
+    /// Removes entries from the failed-media list.
+    ///
+    /// `urls = None` clears everything; `Some` drops only those keys.
+    pub async fn clear_failed_media(
+        &self,
+        ctx: &TaskContext,
+        urls: Option<Vec<String>>,
+    ) -> Result<usize> {
+        let store = FailedMediaStore::new(ctx.config.failed_media_path());
+        match urls {
+            Some(urls) => store.remove_many(&urls).await,
+            None => store.clear().await,
+        }
+    }
+
+    /// Retries media from the failed-media list.
+    ///
+    /// Each entry reuses the normal save path. Success removes the entry (the
+    /// downloader worker's recorder does that); failure bumps its retry counter
+    /// here, because only this task knows the download was a manual retry.
+    ///
+    /// Unlike backup (queue-and-forget), every entry is awaited, so the progress
+    /// bar and the list state cannot drift apart.
+    pub(super) async fn retry_failed_media(
+        &self,
+        ctx: Arc<TaskContext>,
+        options: RetryFailedMediaOptions,
+    ) -> Result<()> {
+        let store = FailedMediaStore::new(ctx.config.failed_media_path());
+        let all = store.list().await?;
+        let entries: Vec<FailedMediaEntry> = match options.urls {
+            Some(urls) if !urls.is_empty() => all
+                .into_iter()
+                .filter(|entry| urls.contains(&entry.url))
+                .collect(),
+            _ => all,
+        };
+        let total = entries.len() as u64;
+        info!("Retrying {total} failed media item(s)");
+        ctx.task_manager.update_progress(0, total)?;
+        if total == 0 {
+            return Ok(());
+        }
+
+        let done = Arc::new(AtomicU64::new(0));
+        let failed = Arc::new(AtomicU64::new(0));
+        stream::iter(entries)
+            .map(Ok::<_, Error>)
+            .try_for_each_concurrent(MAX_CONCURRENT_DOWNLOADS, |entry| {
+                let ctx = ctx.clone();
+                let store = store.clone();
+                let done = done.clone();
+                let failed = failed.clone();
+                async move {
+                    if !self.retry_one(ctx.clone(), &store, &entry).await {
+                        failed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    let processed = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    ctx.task_manager.update_progress(processed, total)?;
+                    Ok(())
+                }
+            })
+            .await?;
+
+        let failed = failed.load(Ordering::Relaxed);
+        info!(
+            "Retried {total} failed media: {} recovered, {failed} still failing",
+            total.saturating_sub(failed)
+        );
+        Ok(())
+    }
+
+    /// Retries one entry; returns whether it is no longer failed.
+    async fn retry_one(
+        &self,
+        ctx: Arc<TaskContext>,
+        store: &FailedMediaStore,
+        entry: &FailedMediaEntry,
+    ) -> bool {
+        let spec = match entry.to_spec() {
+            Ok(spec) => spec,
+            Err(e) => {
+                // Unparsable entries can never succeed; drop them rather than
+                // leaving them stuck in the list forever.
+                warn!("drop unparsable failed media {}: {e}", entry.url);
+                let _ = store.remove(&entry.url).await;
+                return false;
+            }
+        };
+
+        // The file may already be on disk (saved earlier, list never cleaned up):
+        // count that as recovered instead of downloading it again.
+        let already_saved = match &spec {
+            MediaSpec::Picture(meta) => self.storage.picture_saved(ctx.clone(), meta.url()).await,
+            MediaSpec::Video(meta) => self.storage.video_saved(ctx.clone(), meta.url()).await,
+        };
+        if already_saved.unwrap_or(false) {
+            let _ = store.remove(&entry.url).await;
+            return true;
+        }
+
+        let storage = self.storage.clone();
+        let save_spec = spec.clone();
+        let callback = Box::new(
+            move |ctx: Arc<TaskContext>,
+                  blob: Bytes|
+                  -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+                Box::pin(async move {
+                    match save_spec {
+                        MediaSpec::Picture(meta) => {
+                            storage.save_picture(ctx, &Picture { meta, blob }).await
+                        }
+                        MediaSpec::Video(meta) => {
+                            storage.save_video(ctx, &Video { meta, blob }).await
+                        }
+                    }
+                })
+            },
+        );
+
+        match self
+            .downloader
+            .download_media_with_result(ctx, spec.clone(), callback)
+            .await
+        {
+            Ok(()) => true,
+            Err(e) => {
+                // The worker already recorded this failure but without bumping the
+                // counter (it cannot tell a retry from a first attempt), so record
+                // it once more as a retry to keep `attempts` meaningful.
+                if let Err(e) = store.record_failure(&spec, &e.to_string(), true).await {
+                    warn!("update failed media {} failed: {e}", entry.url);
+                }
+                false
+            }
+        }
     }
 
     /// Cleans up invalid pictures (e.g., "image deleted" placeholders) from local storage.

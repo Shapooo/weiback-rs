@@ -22,14 +22,23 @@ use crate::{
     },
     error::{Error, Result},
     media_downloader::{AsyncDownloadCallback, MediaDownloader},
+    media_failure::{MediaFailureRecorder, MediaSpec},
 };
 
 /// A mock implementation of the [`MediaDownloader`] trait.
 ///
 /// This struct allows tests to control the outcomes of media download requests.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct MockMediaDownloader {
     inner: Arc<Mutex<Inner>>,
+    /// Optional sink so tests can assert that failures reach the failed-media list.
+    recorder: Option<Arc<dyn MediaFailureRecorder>>,
+}
+
+impl std::fmt::Debug for MockMediaDownloader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockMediaDownloader").finish_non_exhaustive()
+    }
 }
 
 /// Internal state for `MockMediaDownloader`.
@@ -45,9 +54,13 @@ impl MockMediaDownloader {
     /// # Arguments
     /// * `default_succ` - Determines the behavior for URLs that are not explicitly mocked.
     pub fn new() -> Self {
-        Self {
-            inner: Default::default(),
-        }
+        Self::default()
+    }
+
+    /// Attaches a failure recorder, mirroring what the real worker does.
+    pub fn with_recorder(mut self, recorder: Arc<dyn MediaFailureRecorder>) -> Self {
+        self.recorder = Some(recorder);
+        self
     }
 
     /// Adds a pre-defined response for a specific URL.
@@ -81,22 +94,33 @@ impl MediaDownloader for MockMediaDownloader {
     async fn download_media(
         &self,
         ctx: Arc<TaskContext>,
-        url: &Url,
+        spec: MediaSpec,
         callback: AsyncDownloadCallback,
     ) -> Result<()> {
-        let response = self.inner.lock().unwrap().responses.remove(url);
+        let url = spec.url().clone();
+        let response = self.inner.lock().unwrap().responses.remove(&url);
         let result = match response {
             Some(Ok(data)) => (callback)(ctx.clone(), data).await,
             Some(Err(e)) => Err(e),
-            None => Err(Error::InconsistentTask(format!("URL not mocked: {}", url))),
+            None => Err(Error::InconsistentTask(format!("URL not mocked: {url}"))),
         };
 
-        if let Err(err) = result {
-            let task_err = TaskError {
-                error_type: TaskErrorType::DownloadMedia(url.to_string()),
-                message: err.to_string(),
-            };
-            ctx.task_manager.report_task_error(task_err)?;
+        match &result {
+            Ok(()) => {
+                if let Some(rec) = &self.recorder {
+                    rec.record_success(&spec.key()).await;
+                }
+            }
+            Err(err) => {
+                if let Some(rec) = &self.recorder {
+                    rec.record_failure(&spec, &err.to_string(), false).await;
+                }
+                let task_err = TaskError {
+                    error_type: TaskErrorType::DownloadMedia(url.to_string()),
+                    message: err.to_string(),
+                };
+                ctx.task_manager.report_task_error(task_err)?;
+            }
         }
 
         Ok(())
@@ -107,6 +131,12 @@ impl MediaDownloader for MockMediaDownloader {
 mod local_tests {
     use super::*;
     use std::io;
+
+    use crate::models::PictureMeta;
+
+    fn spec(url: &Url) -> MediaSpec {
+        MediaSpec::Picture(PictureMeta::other(url.as_str()).unwrap())
+    }
 
     #[tokio::test]
     async fn test_download_media_success() {
@@ -133,7 +163,7 @@ mod local_tests {
             task_manager,
         });
         let result = mock_downloader
-            .download_media(dummy_context, &url, callback)
+            .download_media(dummy_context, spec(&url), callback)
             .await;
         assert!(result.is_ok());
         assert!(*callback_executed.lock().unwrap());
@@ -159,7 +189,7 @@ mod local_tests {
             task_manager: task_manager.clone(),
         });
         let result = mock_downloader
-            .download_media(dummy_context, &url, callback)
+            .download_media(dummy_context, spec(&url), callback)
             .await;
         assert!(result.is_ok());
 
@@ -191,7 +221,7 @@ mod local_tests {
             task_manager: task_manager.clone(),
         });
         let result = mock_downloader
-            .download_media(dummy_context, &url, callback)
+            .download_media(dummy_context, spec(&url), callback)
             .await;
         assert!(result.is_ok());
 

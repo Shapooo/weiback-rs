@@ -82,6 +82,8 @@ fn main() {
         })
         .detach();
 
+        // `mut` 只在 linux 分支里用到。
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),

@@ -33,6 +33,8 @@ pub enum TaskType {
     RebackupMissingImages,
     /// Clean up invalid pictures (e.g., "image deleted" placeholders).
     CleanupInvalidPictures,
+    /// Retry media downloads that previously failed.
+    RetryFailedMedia,
 }
 
 /// The current execution state of a task.

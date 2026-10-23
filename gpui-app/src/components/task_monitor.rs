@@ -32,6 +32,8 @@ const FADE_TOTAL: Duration = Duration::from_secs(4);
 const FADE_HOLD: Duration = Duration::from_secs(1);
 /// 淡出 ticker 步长（`backend::spawn_fade_ticker` 用）。
 pub(crate) const FADE_TICK: Duration = Duration::from_millis(400);
+/// 媒体失败通知的节流间隔：批量失败时只弹首条，其余静默进失败清单。
+const ERROR_NOTICE_INTERVAL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DownloadState {
@@ -50,6 +52,8 @@ pub struct TaskMonitor {
     queue_length: usize,
     /// 新条目 append 在尾；完成行原位淡出，不重排。
     downloads: Vec<DownloadItem>,
+    /// 上次为媒体失败弹通知的时间（节流用）。
+    last_error_notice: Option<Instant>,
 }
 
 impl TaskMonitor {
@@ -58,6 +62,7 @@ impl TaskMonitor {
             task: None,
             queue_length: 0,
             downloads: Vec::new(),
+            last_error_notice: None,
         }
     }
 
@@ -123,6 +128,22 @@ impl TaskMonitor {
                 }
             });
         }
+    }
+
+    /// 媒体失败是否该弹通知（节流：3 秒内只弹一条）。
+    ///
+    /// 失败条目本身已进入下载失败清单，通知只做「有事发生」的提示，
+    /// 批量失败时不应该刷屏。
+    pub fn should_notice_error(&mut self) -> bool {
+        let now = Instant::now();
+        let due = self
+            .last_error_notice
+            .map(|at| now.duration_since(at) >= ERROR_NOTICE_INTERVAL)
+            .unwrap_or(true);
+        if due {
+            self.last_error_notice = Some(now);
+        }
+        due
     }
 
     /// 是否有进行中的任务（各页禁用按钮用）。

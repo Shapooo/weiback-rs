@@ -17,6 +17,7 @@ use crate::{
     error::Result,
     exporter::ExporterImpl,
     media_downloader::{DownloaderWorker, create_downloader},
+    media_failure::{FileFailureRecorder, MediaFailureRecorder},
     storage::{StorageImpl, database},
 };
 use tokio::runtime::Runtime;
@@ -94,8 +95,14 @@ impl CoreBuilder {
         let http_client = HttpClient::new()?;
         info!("HTTP client created");
 
-        let (handle, worker) =
-            create_downloader(DOWNLOADER_BUFFER_SIZE, http_client.main_client().clone());
+        // 失败清单与数据目录同处一个文件，由 worker 在下载结果收口时维护。
+        let recorder: Arc<dyn MediaFailureRecorder> =
+            Arc::new(FileFailureRecorder::new(snapshot.failed_media_path()));
+        let (handle, worker) = create_downloader(
+            DOWNLOADER_BUFFER_SIZE,
+            http_client.main_client().clone(),
+            Some(recorder),
+        );
         info!("MediaDownloader created (worker must be spawned by caller)");
 
         #[cfg(feature = "dev-mode")]

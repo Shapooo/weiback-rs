@@ -21,6 +21,7 @@ use crate::core::task::PostInfo;
 use crate::emoji_map::EmojiMap;
 use crate::error::Result;
 use crate::media_downloader::MediaDownloader;
+use crate::media_failure::MediaSpec;
 use crate::models::{PicInfoType, Picture, PictureDefinition, PictureMeta, Post, VideoMeta};
 use crate::storage::Storage;
 use crate::utils::{
@@ -212,6 +213,8 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             return Ok(());
         }
         debug!("Downloading picture {url} to local storage.");
+        // 下载意图随任务走：worker 失败时据此写入失败清单，重试时据此重建保存流程。
+        let spec = MediaSpec::from_picture(&pic_meta);
         let storage = self.storage.clone();
         let callback = Box::new(
             move |ctx, blob| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
@@ -226,7 +229,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             },
         );
 
-        self.downloader.download_media(ctx, &url, callback).await?;
+        self.downloader.download_media(ctx, spec, callback).await?;
         Ok(())
     }
 
@@ -260,6 +263,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             return Ok(());
         }
         debug!("Downloading video {url} to local storage.");
+        let spec = MediaSpec::Video(video_meta.clone());
         let storage = self.storage.clone();
         let callback = Box::new(
             move |ctx, blob| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
@@ -274,7 +278,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             },
         );
 
-        self.downloader.download_media(ctx, &url, callback).await?;
+        self.downloader.download_media(ctx, spec, callback).await?;
         Ok(())
     }
 }

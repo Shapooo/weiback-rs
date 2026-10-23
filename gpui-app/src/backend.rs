@@ -25,10 +25,11 @@ use weiback::core::task::CleanupPicturesOptions;
 use weiback::core::task_manager::TaskStatus;
 use weiback::core::{
     BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions, Core,
-    DeletePostOptions, ExportJobOptions, PaginatedPostInfo, PostQuery, Task, TaskError,
-    TaskEventListener, TaskRequest,
+    DeletePostOptions, ExportJobOptions, PaginatedPostInfo, PostQuery, RetryFailedMediaOptions,
+    Task, TaskError, TaskEventListener, TaskRequest,
 };
 use weiback::media_downloader::{DownloaderStatus, MediaDownloaderStatusListener};
+use weiback::media_failure::FailedMediaEntry;
 use weiback::models::User;
 
 use crate::components::task_monitor::{FADE_TICK, TaskMonitor};
@@ -141,6 +142,20 @@ pub enum BackendCommand {
     },
     GetCurrentTask {
         reply: Reply<Option<Task>>,
+    },
+    /// 读取下载失败清单（最新失败在前）。
+    ListFailedMedia {
+        reply: Reply<Vec<FailedMediaEntry>>,
+    },
+    /// 重试失败清单里的条目；`urls = None` 重试全部。
+    RetryFailedMedia {
+        urls: Option<Vec<String>>,
+        reply: Reply<()>,
+    },
+    /// 从失败清单里移除条目；`urls = None` 清空整个清单。
+    ClearFailedMedia {
+        urls: Option<Vec<String>>,
+        reply: Reply<usize>,
     },
 }
 
@@ -275,6 +290,18 @@ impl BackendClient {
     }
     pub async fn get_current_task(&self) -> BackendResult<Option<Task>> {
         self.call(|reply| BackendCommand::GetCurrentTask { reply })
+            .await
+    }
+    pub async fn list_failed_media(&self) -> BackendResult<Vec<FailedMediaEntry>> {
+        self.call(|reply| BackendCommand::ListFailedMedia { reply })
+            .await
+    }
+    pub async fn retry_failed_media(&self, urls: Option<Vec<String>>) -> BackendResult<()> {
+        self.call(|reply| BackendCommand::RetryFailedMedia { urls, reply })
+            .await
+    }
+    pub async fn clear_failed_media(&self, urls: Option<Vec<String>>) -> BackendResult<usize> {
+        self.call(|reply| BackendCommand::ClearFailedMedia { urls, reply })
             .await
     }
 }
@@ -436,6 +463,19 @@ async fn actor_loop(
             }
             BackendCommand::GetCurrentTask { reply } => {
                 respond(reply, core.get_current_task().await)
+            }
+            BackendCommand::ListFailedMedia { reply } => {
+                respond(reply, core.list_failed_media().await)
+            }
+            BackendCommand::RetryFailedMedia { urls, reply } => respond(
+                reply,
+                core.retry_failed_media(TaskRequest::RetryFailedMedia(RetryFailedMediaOptions {
+                    urls,
+                }))
+                .await,
+            ),
+            BackendCommand::ClearFailedMedia { urls, reply } => {
+                respond(reply, core.clear_failed_media(urls).await)
             }
         }
     }
@@ -632,7 +672,16 @@ pub fn handle_event_in_ui(
     match ev {
         BackendEvent::TaskError(e) => {
             error!("task error: {}", e.message);
-            notify_error_sticky(window, cx, "媒体下载失败", &e.message)
+            // 失败条目已写入失败清单；通知只提示一次，避免批量失败刷屏。
+            let due = monitor.update(cx, |m, _| m.should_notice_error());
+            if due {
+                notify_error_sticky(
+                    window,
+                    cx,
+                    "媒体下载失败",
+                    &format!("{}（已记入「下载失败」页，可稍后重试）", e.message),
+                );
+            }
         }
         BackendEvent::TaskUpdated(t) => {
             info!("task updated: {} {}/{}", t.description, t.progress, t.total);

@@ -26,13 +26,13 @@ use bytes::Bytes;
 use futures::stream::{FuturesUnordered, StreamExt};
 use reqwest::Client;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, error, info};
-use url::Url;
 
 use super::core::task::TaskContext;
 use super::core::task_manager::{TaskError, TaskErrorType};
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::media_failure::{MediaFailureRecorder, MediaSpec};
 
 /// Maximum number of concurrent downloads.
 pub const MAX_CONCURRENT_DOWNLOADS: usize = 5;
@@ -56,16 +56,33 @@ pub trait MediaDownloaderStatusListener: Send + Sync {
 pub trait MediaDownloader: Clone + Send + Sync + 'static {
     /// Queues a media download request.
     ///
+    /// Returns as soon as the request is queued; the save callback (or the
+    /// failure recorder) runs later on the worker.
+    ///
     /// # Arguments
     /// * `ctx` - The task context for progress and error reporting.
-    /// * `url` - The URL of the media file to download.
+    /// * `spec` - What to download (URL plus the metadata needed to save it).
     /// * `callback` - An async closure executed on the downloaded data if successful.
     async fn download_media(
         &self,
         ctx: Arc<TaskContext>,
-        url: &Url,
+        spec: MediaSpec,
         callback: AsyncDownloadCallback,
     ) -> Result<()>;
+
+    /// Queues a download and waits for its final result.
+    ///
+    /// The retry task uses this so it cannot finish (and report progress) before
+    /// the media is actually on disk and the failed-media list has been updated.
+    /// Test doubles can rely on the default implementation, which just queues.
+    async fn download_media_with_result(
+        &self,
+        ctx: Arc<TaskContext>,
+        spec: MediaSpec,
+        callback: AsyncDownloadCallback,
+    ) -> Result<()> {
+        self.download_media(ctx, spec, callback).await
+    }
 }
 
 /// A type alias for the asynchronous callback function executed after a successful download.
@@ -81,8 +98,11 @@ pub type AsyncDownloadCallback = Box<
 /// Internal structure representing a single download request sent to the worker.
 struct DownloadTask {
     ctx: Arc<TaskContext>,
-    url: Url,
+    spec: MediaSpec,
     callback: AsyncDownloadCallback,
+    /// `Some` when the caller waits for the outcome
+    /// (see [`MediaDownloader::download_media_with_result`]).
+    done: Option<oneshot::Sender<Result<()>>>,
 }
 
 /// Internal state for tracking downloader status.
@@ -117,6 +137,8 @@ pub struct DownloaderWorker {
     client: Client,
     status_listener: Arc<Mutex<Option<Box<dyn MediaDownloaderStatusListener>>>>,
     status: Arc<DownloaderStatusState>,
+    /// Keeps the failed-media list in sync with download outcomes.
+    recorder: Option<Arc<dyn MediaFailureRecorder>>,
 }
 
 /// A thread-safe handle for communicating with the [`DownloaderWorker`].
@@ -139,6 +161,7 @@ pub struct MediaDownloaderHandle {
 pub fn create_downloader(
     buffer: usize,
     client: Client,
+    recorder: Option<Arc<dyn MediaFailureRecorder>>,
 ) -> (MediaDownloaderHandle, DownloaderWorker) {
     let (sender, receiver) = mpsc::channel(buffer);
     let status = Arc::new(DownloaderStatusState::new());
@@ -154,6 +177,7 @@ pub fn create_downloader(
         client,
         status_listener,
         status,
+        recorder,
     };
     (handle, worker)
 }
@@ -165,27 +189,54 @@ impl MediaDownloader for MediaDownloaderHandle {
     ///
     /// # Errors
     /// Returns an error if the internal channel is closed.
-    #[tracing::instrument(skip(self, ctx, callback), fields(url = %url))]
+    #[tracing::instrument(skip(self, spec, callback), fields(url = %spec.url()))]
     async fn download_media(
         &self,
         ctx: Arc<TaskContext>,
-        url: &Url,
+        spec: MediaSpec,
         callback: AsyncDownloadCallback,
     ) -> Result<()> {
-        let task = DownloadTask {
-            ctx,
-            url: url.to_owned(),
-            callback,
-        };
-        self.status.queue_length.fetch_add(1, Ordering::Relaxed);
-        self.notify_status();
-        Ok(self.sender.send(task).await.inspect_err(|e| {
-            error!("Failed to send download task to worker: {e}");
-        })?)
+        self.enqueue(ctx, spec, callback, None).await
+    }
+
+    /// Queues a download and waits for the worker to finish it.
+    #[tracing::instrument(skip(self, spec, callback), fields(url = %spec.url()))]
+    async fn download_media_with_result(
+        &self,
+        ctx: Arc<TaskContext>,
+        spec: MediaSpec,
+        callback: AsyncDownloadCallback,
+    ) -> Result<()> {
+        let (tx, rx) = oneshot::channel();
+        self.enqueue(ctx, spec, callback, Some(tx)).await?;
+        rx.await
+            .map_err(|_| Error::InconsistentTask("download worker dropped the request".into()))?
     }
 }
 
 impl MediaDownloaderHandle {
+    /// Shared send path for both the fire-and-forget and the awaiting variants.
+    async fn enqueue(
+        &self,
+        ctx: Arc<TaskContext>,
+        spec: MediaSpec,
+        callback: AsyncDownloadCallback,
+        done: Option<oneshot::Sender<Result<()>>>,
+    ) -> Result<()> {
+        let task = DownloadTask {
+            ctx,
+            spec,
+            callback,
+            done,
+        };
+        self.status.queue_length.fetch_add(1, Ordering::Relaxed);
+        self.notify_status();
+        self.sender.send(task).await.inspect_err(|e| {
+            error!("Failed to send download task to worker: {e}");
+        })?;
+        Ok(())
+    }
+
     /// Sets a listener for downloader status updates.
     pub fn set_status_listener(&self, listener: Box<dyn MediaDownloaderStatusListener>) {
         let mut guard = self.status_listener.lock().unwrap();
@@ -215,8 +266,7 @@ impl DownloaderWorker {
     /// is closed. It should be spawned onto a background executor.
     pub async fn run(mut self) {
         info!("Media downloader actor started.");
-        let mut workers: FuturesUnordered<JoinHandle<(String, Result<()>)>> =
-            FuturesUnordered::new();
+        let mut workers: FuturesUnordered<JoinHandle<(String, bool)>> = FuturesUnordered::new();
 
         loop {
             tokio::select! {
@@ -225,9 +275,11 @@ impl DownloaderWorker {
                     match opt {
                         Some(task) => {
                             self.status.queue_length.fetch_sub(1, Ordering::Relaxed);
-                            let url = task.url.to_string();
+                            let url = task.spec.url().to_string();
                             let ctx = task.ctx.clone();
                             let client = self.client.clone();
+                            let spec = task.spec.clone();
+                            let recorder = self.recorder.clone();
                             let url_for_spawn = url.clone();
 
                             // 更新活跃列表
@@ -239,19 +291,34 @@ impl DownloaderWorker {
 
                             debug!("Starting download: {url}");
                             workers.push(tokio::spawn(async move {
-                                let result = Self::do_process_task(&client, ctx.clone(), &url_for_spawn, task.callback).await;
+                                let result = Self::do_process_task(&client, ctx.clone(), &spec, task.callback).await;
+                                let ok = result.is_ok();
 
-                                if let Err(err) = &result {
-                                    let task_err = TaskError {
-                                        error_type: TaskErrorType::DownloadMedia(url_for_spawn.clone()),
-                                        message: err.to_string(),
-                                    };
-                                    if let Err(e) = ctx.task_manager.report_task_error(task_err) {
-                                        error!("Failed to add task error: {}", e);
+                                // 结果收口：成功清清单，失败记清单（用户可手动重试）
+                                match &result {
+                                    Ok(()) => {
+                                        if let Some(rec) = &recorder {
+                                            rec.record_success(&spec.key()).await;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        if let Some(rec) = &recorder {
+                                            rec.record_failure(&spec, &err.to_string(), false).await;
+                                        }
+                                        let task_err = TaskError {
+                                            error_type: TaskErrorType::DownloadMedia(spec.url().to_string()),
+                                            message: err.to_string(),
+                                        };
+                                        if let Err(e) = ctx.task_manager.report_task_error(task_err) {
+                                            error!("Failed to add task error: {}", e);
+                                        }
                                     }
                                 }
 
-                                (url_for_spawn, result)
+                                if let Some(tx) = task.done {
+                                    let _ = tx.send(result);
+                                }
+                                (url_for_spawn, ok)
                             }));
                         }
                         None => {
@@ -286,16 +353,14 @@ impl DownloaderWorker {
     }
 
     /// Performs the HTTP request and handles the response.
-    #[tracing::instrument(skip(client, ctx, callback), fields(url = %url))]
+    #[tracing::instrument(skip(client, ctx, spec, callback), fields(url = %spec.url()))]
     async fn do_process_task(
         client: &Client,
         ctx: Arc<TaskContext>,
-        url: &str,
+        spec: &MediaSpec,
         callback: AsyncDownloadCallback,
     ) -> Result<()> {
-        let url = Url::parse(url).inspect_err(|e| {
-            error!("Failed to parse URL {url}: {e}");
-        })?;
+        let url = spec.url().clone();
         let response = client
             .get(url.clone())
             .send()
@@ -323,10 +388,17 @@ mod local_tests {
 
     use mockito::Server;
     use tokio::sync::Notify;
+    use url::Url;
 
     use super::*;
     use crate::core::task_manager::TaskManager;
     use crate::error::Error;
+    use crate::models::PictureMeta;
+
+    /// Test helper: a picture download identity for a plain URL.
+    fn spec(url: &Url) -> MediaSpec {
+        MediaSpec::Picture(PictureMeta::other(url.as_str()).unwrap())
+    }
 
     #[tokio::test]
     async fn test_download_media_success() {
@@ -341,7 +413,7 @@ mod local_tests {
             .await;
 
         let client = Client::new();
-        let (handle, worker) = create_downloader(1, client);
+        let (handle, worker) = create_downloader(1, client, None);
 
         let notify = Arc::new(Notify::new());
         let notify_clone = notify.clone();
@@ -368,7 +440,7 @@ mod local_tests {
             task_manager: Arc::new(TaskManager::new()),
         });
         handle
-            .download_media(dummy_context, &Url::parse(&url).unwrap(), callback)
+            .download_media(dummy_context, spec(&Url::parse(&url).unwrap()), callback)
             .await
             .unwrap();
 
@@ -389,7 +461,7 @@ mod local_tests {
             .await;
 
         let client = Client::new();
-        let (handle, worker) = create_downloader(1, client);
+        let (handle, worker) = create_downloader(1, client, None);
 
         let callback = Box::new(
             |_: Arc<TaskContext>, _: Bytes| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
@@ -406,7 +478,7 @@ mod local_tests {
             task_manager: task_manager.clone(),
         });
         handle
-            .download_media(dummy_context, &url, callback)
+            .download_media(dummy_context, spec(&url), callback)
             .await
             .unwrap();
 
@@ -436,7 +508,7 @@ mod local_tests {
             .await;
 
         let client = Client::new();
-        let (handle, worker) = create_downloader(1, client);
+        let (handle, worker) = create_downloader(1, client, None);
 
         let callback = Box::new(
             move |_: Arc<TaskContext>,
@@ -459,7 +531,7 @@ mod local_tests {
             task_manager: task_manager.clone(),
         });
         handle
-            .download_media(dummy_context, &Url::parse(&url).unwrap(), callback)
+            .download_media(dummy_context, spec(&Url::parse(&url).unwrap()), callback)
             .await
             .unwrap();
 

@@ -37,7 +37,8 @@ use crate::models::User;
 use crate::storage::StorageImpl;
 pub use task::{
     BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions, DeletePostOptions,
-    ExportJobOptions, PaginatedPostInfo, PostQuery, TaskContext, TaskRequest, UserPostFilter,
+    ExportJobOptions, PaginatedPostInfo, PostQuery, RetryFailedMediaOptions, TaskContext,
+    TaskRequest, UserPostFilter,
 };
 pub use task_handler::TaskHandler;
 pub use task_manager::{Task, TaskError, TaskEventListener, TaskManager, TaskType};
@@ -463,6 +464,35 @@ impl Core {
         Ok(())
     }
 
+    /// Starts a long-running task that retries media from the failed-media list.
+    pub async fn retry_failed_media(&self, request: TaskRequest) -> Result<()> {
+        let ctx = self.create_long_task_context();
+        let id = ctx.task_id.unwrap();
+        let total = 0; // Known once the list is read in the task handler
+        self.task_manager.start_task(
+            id,
+            TaskType::RetryFailedMedia,
+            "重试失败资源".into(),
+            total,
+        )?;
+        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
+        Ok(())
+    }
+
+    /// Reads the persisted failed-media list (newest first).
+    pub async fn list_failed_media(&self) -> Result<Vec<crate::media_failure::FailedMediaEntry>> {
+        let ctx = self.create_short_task_context();
+        self.task_handler.list_failed_media(&ctx).await
+    }
+
+    /// Removes entries from the failed-media list.
+    ///
+    /// `urls = None` clears the whole list; `Some` removes just those keys.
+    pub async fn clear_failed_media(&self, urls: Option<Vec<String>>) -> Result<usize> {
+        let ctx = self.create_short_task_context();
+        self.task_handler.clear_failed_media(&ctx, urls).await
+    }
+
     /// Starts a long-running task to clean up invalid pictures.
     pub async fn cleanup_invalid_pictures(&self, request: TaskRequest) -> Result<()> {
         let ctx = self.create_long_task_context();
@@ -523,6 +553,9 @@ async fn handle_task_request(task_handler: Arc<TH>, ctx: Arc<TaskContext>, reque
         }
         TaskRequest::CleanupInvalidPictures => {
             task_handler.cleanup_invalid_pictures(ctx.clone()).await
+        }
+        TaskRequest::RetryFailedMedia(options) => {
+            task_handler.retry_failed_media(ctx.clone(), options).await
         }
         TaskRequest::Export(options) => task_handler.export_posts(ctx.clone(), options).await,
         TaskRequest::CleanupPictures(options) => {
