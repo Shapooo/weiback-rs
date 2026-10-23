@@ -820,7 +820,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         let pic_info = pic_info_result?;
         let url = pic_info.meta.url();
-        let picture_path = &ctx.config.picture_path;
+        let picture_path = ctx.config.picture_path();
         let file_path = picture_path.join(&pic_info.path);
 
         // Check if file exists

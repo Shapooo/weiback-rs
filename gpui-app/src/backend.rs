@@ -410,11 +410,11 @@ async fn actor_loop(
                 // 路径类变更不重开数据库/会话：记 warn 提示重启，其余下个任务即生效。
                 let r = (|| {
                     let old = core.config_snapshot()?;
-                    if old.db_path != config.db_path {
-                        warn!("db_path changed, restart the app to take effect");
+                    if old.data_dir != config.data_dir {
+                        warn!("data_dir changed, restart the app to take effect");
                     }
-                    if old.session_path != config.session_path {
-                        warn!("session_path changed, restart the app to fully take effect");
+                    if old.db_name != config.db_name {
+                        warn!("db_name changed, restart the app to take effect");
                     }
                     core.apply_config(config.clone())?;
                     app_config::update_core_on_disk(&config).map_err(from_sync)?;

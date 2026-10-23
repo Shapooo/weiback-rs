@@ -44,8 +44,8 @@ pub struct SettingsView {
     adv_fetch_count: Entity<InputState>,
     adv_retry: Entity<InputState>,
     adv_timeout: Entity<InputState>,
-    adv_pic_path: Entity<InputState>,
-    adv_video_path: Entity<InputState>,
+    adv_data_dir: Entity<InputState>,
+    adv_db_name: Entity<InputState>,
     adv_dev_path: Entity<InputState>,
     quality_select: Entity<SelectState<Vec<&'static str>>>,
     quality_idx: usize,
@@ -83,8 +83,8 @@ impl SettingsView {
             adv_fetch_count: text(window, cx, "默认 20"),
             adv_retry: text(window, cx, "默认 2"),
             adv_timeout: text(window, cx, "默认 10"),
-            adv_pic_path: text(window, cx, "点击右侧“选择…”或手动输入"),
-            adv_video_path: text(window, cx, "点击右侧“选择…”或手动输入"),
+            adv_data_dir: text(window, cx, "点击右侧“选择…”或手动输入"),
+            adv_db_name: text(window, cx, "默认 weiback.db"),
             adv_dev_path: text(window, cx, ""),
             quality_select: cx.new(|cx| {
                 SelectState::new(
@@ -231,13 +231,10 @@ impl SettingsView {
             cfg.sdk_config.timeout.as_secs().to_string(),
         );
         set(
-            &self.adv_pic_path.clone(),
-            cfg.picture_path.to_string_lossy().into_owned(),
+            &self.adv_data_dir.clone(),
+            cfg.data_dir.to_string_lossy().into_owned(),
         );
-        set(
-            &self.adv_video_path.clone(),
-            cfg.video_path.to_string_lossy().into_owned(),
-        );
+        set(&self.adv_db_name.clone(), cfg.db_name.clone());
         self.snapshot = Some(cfg);
         self.load_error = None;
         cx.notify();
@@ -349,8 +346,8 @@ impl SettingsView {
             || text(&self.adv_fetch_count) != base.posts_count.to_string()
             || text(&self.adv_retry) != base.sdk_config.retry_times.to_string()
             || text(&self.adv_timeout) != base.sdk_config.timeout.as_secs().to_string()
-            || text(&self.adv_pic_path) != base.picture_path.to_string_lossy()
-            || text(&self.adv_video_path) != base.video_path.to_string_lossy()
+            || text(&self.adv_data_dir) != base.data_dir.to_string_lossy()
+            || text(&self.adv_db_name) != base.db_name
         {
             return true;
         }
@@ -391,19 +388,17 @@ impl SettingsView {
     }
 }
 
-/// 路径选择目标（图片 / 视频保存路径 / 缩略图缓存目录）。
+/// 路径选择目标（数据目录 / 缩略图缓存目录）。
 #[derive(Clone, Copy)]
 enum PathField {
-    Picture,
-    Video,
+    DataDir,
     ThumbCache,
 }
 
 impl PathField {
     fn title(self) -> &'static str {
         match self {
-            PathField::Picture => "选择图片保存路径",
-            PathField::Video => "选择视频保存路径",
+            PathField::DataDir => "选择数据目录",
             PathField::ThumbCache => "选择缩略图缓存目录",
         }
     }
@@ -442,8 +437,7 @@ impl SettingsView {
                 let _ = window_handle.update(cx, |_, window, cx| {
                     view.update(cx, |v, cx| {
                         let input = match field {
-                            PathField::Picture => &v.adv_pic_path,
-                            PathField::Video => &v.adv_video_path,
+                            PathField::DataDir => &v.adv_data_dir,
                             PathField::ThumbCache => &v.thumb_dir_input,
                         };
                         cx.update_entity(input, |s, cx| {
@@ -460,6 +454,8 @@ impl SettingsView {
 
 impl SettingsView {
     /// 从表单收集为 `Config`（以快照为底，只覆盖本页可编辑字段）。
+    // `dev-mode` feature 下 `Config` 多一个字段，届时 `..base` 才必要。
+    #[allow(clippy::needless_update)]
     fn collect_config(&self, cx: &App) -> Result<Config, String> {
         let base = self.snapshot.clone().ok_or("设置尚未加载完成")?;
         let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
@@ -476,6 +472,14 @@ impl SettingsView {
             .parse::<u8>()
             .map_err(|_| format!("接口重试次数必须是数字，当前值：{retry_raw:?}"))?;
         let timeout_secs = parse_u32(text(&self.adv_timeout), "接口超时时间")?;
+        let data_dir_raw = text(&self.adv_data_dir);
+        if data_dir_raw.is_empty() {
+            return Err("数据目录不能为空".to_string());
+        }
+        let db_name = text(&self.adv_db_name);
+        if db_name.is_empty() {
+            return Err("数据库文件名不能为空".to_string());
+        }
         let mut sdk_config = base.sdk_config;
         sdk_config.retry_times = retry_times;
         sdk_config.timeout = Duration::from_secs(timeout_secs as u64);
@@ -487,8 +491,8 @@ impl SettingsView {
             posts_per_html,
             posts_count,
             static_html: self.static_html,
-            picture_path: text(&self.adv_pic_path).into(),
-            video_path: text(&self.adv_video_path).into(),
+            data_dir: data_dir_raw.into(),
+            db_name,
             sdk_config,
             ..base
         })
@@ -616,16 +620,22 @@ impl SettingsView {
                     .description("当前版本该项不会被读取和保存")
                     .child(Input::new(&self.adv_dev_path)),
             )
-            .child(field().label("图片保存路径").child(path_control(
-                &self.adv_pic_path,
-                PathField::Picture,
-                "browse-pic-path",
-            )))
-            .child(field().label("视频保存路径").child(path_control(
-                &self.adv_video_path,
-                PathField::Video,
-                "browse-video-path",
-            )))
+            .child(
+                field()
+                    .label("数据目录")
+                    .description("数据库、图片、视频、会话与下载失败清单统一保存在该目录；改动后需重启应用")
+                    .child(path_control(
+                        &self.adv_data_dir,
+                        PathField::DataDir,
+                        "browse-data-dir",
+                    )),
+            )
+            .child(
+                field()
+                    .label("数据库文件名")
+                    .description("仅文件名（不含路径），保存在数据目录下")
+                    .child(Input::new(&self.adv_db_name)),
+            )
             .into_any_element()
     }
 

@@ -67,16 +67,21 @@ impl CoreBuilder {
         // can be moved into `Core` below.
         let snapshot: Config = config.read()?.clone();
 
+        // 数据目录是所有路径的根（db / 媒体 / 会话 / 失败清单），先确保它存在：
+        // 会话与失败清单都直接写在这里，缺目录会静默保存失败。
+        snapshot.ensure_data_dir()?;
+        info!("Data directory: {:?}", snapshot.data_dir);
+
         // Get current handle or create a temporary runtime for DB initialization
         let db_pool = if let Ok(handle) = tokio::runtime::Handle::try_current() {
             debug!("Using existing tokio handle for DB initialization");
             // We are already in an async context.
             // Use block_in_place to allow blocking the current thread for the async DB setup.
-            let db_path = snapshot.db_path.clone();
+            let db_path = snapshot.db_path();
             tokio::task::block_in_place(|| handle.block_on(database::create_db_pool(&db_path)))?
         } else {
             debug!("No existing tokio handle, creating temporary runtime for DB initialization");
-            let db_path = snapshot.db_path.clone();
+            let db_path = snapshot.db_path();
             let rt = Runtime::new()?;
             rt.block_on(database::create_db_pool(&db_path))?
         };

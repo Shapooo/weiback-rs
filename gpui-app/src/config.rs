@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use tracing::debug;
+use tracing::{debug, warn};
 use weiback::config::Config as CoreConfig;
 
 /// 当前大配置文件版本号（预留迁移用）。
@@ -132,6 +132,9 @@ pub fn save(app: &AppConfig) -> anyhow::Result<()> {
 /// - 无文件 -> 默认；
 /// - 新格式（含 `[core]` 或 `version`）-> 直接解析；
 /// - 老扁平格式（后端独占时期）-> 包装为 `AppConfig` 并原地迁移落盘。
+///
+/// 两种老格式都会顺带把「分立的 db / 图片 / 视频 / 会话路径」收敛成
+/// `core.data_dir` + `core.db_name`（见 [`migrate_split_paths`]）。
 pub fn load() -> anyhow::Result<AppConfig> {
     let Some(path) = find_config_file() else {
         return Ok(AppConfig::default());
@@ -139,9 +142,18 @@ pub fn load() -> anyhow::Result<AppConfig> {
     let content = fs::read_to_string(&path)?;
     let value: toml::Value = toml::from_str(&content)?;
     if value.get("core").is_some() || value.get("version").is_some() {
-        Ok(toml::from_str(&content)?)
+        let mut app: AppConfig = toml::from_str(&content)?;
+        if migrate_split_paths(&value, &mut app.core) {
+            save_to(&app, &path)?;
+            debug!(
+                "Migrated split path fields to data_dir: {:?}",
+                app.core.data_dir
+            );
+        }
+        Ok(app)
     } else {
-        let core: CoreConfig = toml::from_str(&content)?;
+        let mut core: CoreConfig = toml::from_str(&content)?;
+        migrate_split_paths(&value, &mut core);
         let app = AppConfig {
             core,
             ..Default::default()
@@ -150,6 +162,39 @@ pub fn load() -> anyhow::Result<AppConfig> {
         debug!("Migrated legacy flat config at: {path:?}");
         Ok(app)
     }
+}
+
+/// 把旧配置里分散的路径字段收敛进 `data_dir` / `db_name`。
+///
+/// `picture_path` 的父目录作为数据根（图片按相对路径入库，换根就读不到），
+/// 旧会话文件存在且新位置空缺时复制过去，登录态不丢。
+/// 返回是否发生了迁移（调用方据此决定是否落盘）。
+fn migrate_split_paths(value: &toml::Value, core: &mut CoreConfig) -> bool {
+    let has_data_dir = value.get("core").and_then(|c| c.get("data_dir")).is_some()
+        || value.get("data_dir").is_some();
+    if has_data_dir {
+        return false;
+    }
+    let legacy = weiback::config::legacy_paths_from_toml(value);
+    if legacy.db_path.is_none() && legacy.picture_path.is_none() {
+        return false;
+    }
+    let old_session = core.absorb_legacy_paths(&legacy);
+    if let Some(old) = old_session {
+        let new = core.session_path();
+        if old != new && old.is_file() && !new.exists() {
+            if let Some(parent) = new.parent()
+                && let Err(e) = fs::create_dir_all(parent)
+            {
+                warn!("create data dir {parent:?} for session failed: {e}");
+            }
+            match fs::copy(&old, &new) {
+                Ok(_) => debug!("session file migrated to {new:?}"),
+                Err(e) => warn!("migrate session file {old:?} -> {new:?} failed: {e}"),
+            }
+        }
+    }
+    true
 }
 
 /// 加载大配置：无文件则创建默认并落盘。

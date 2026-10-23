@@ -489,7 +489,7 @@ impl Storage for StorageImpl {
 
     async fn get_picture_blob(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<Bytes>> {
         self.pic_storage
-            .get_picture_blob(&ctx.config.picture_path, &self.db_pool, url)
+            .get_picture_blob(&ctx.config.picture_path(), &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("get_picture_blob(url={}) failed: {e}", url);
@@ -498,7 +498,7 @@ impl Storage for StorageImpl {
 
     async fn save_picture(&self, ctx: Arc<TaskContext>, picture: &Picture) -> Result<()> {
         self.pic_storage
-            .save_picture(&ctx.config.picture_path, &self.db_pool, picture)
+            .save_picture(&ctx.config.picture_path(), &self.db_pool, picture)
             .await
             .inspect_err(|e| {
                 error!("save_picture(url={}) failed: {e}", picture.meta.url());
@@ -507,7 +507,7 @@ impl Storage for StorageImpl {
 
     async fn picture_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool> {
         self.pic_storage
-            .picture_saved(&ctx.config.picture_path, &self.db_pool, url)
+            .picture_saved(&ctx.config.picture_path(), &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("picture_saved(url={}) failed: {e}", url);
@@ -516,7 +516,7 @@ impl Storage for StorageImpl {
 
     async fn get_video_blob(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<Bytes>> {
         self.video_storage
-            .get_video_blob(&ctx.config.video_path, &self.db_pool, url)
+            .get_video_blob(&ctx.config.video_path(), &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("get_video_blob(url={}) failed: {e}", url);
@@ -525,7 +525,7 @@ impl Storage for StorageImpl {
 
     async fn save_video(&self, ctx: Arc<TaskContext>, video: &Video) -> Result<()> {
         self.video_storage
-            .save_video(&ctx.config.video_path, &self.db_pool, video)
+            .save_video(&ctx.config.video_path(), &self.db_pool, video)
             .await
             .inspect_err(|e| {
                 error!("save_video(url={}) failed: {e}", video.meta.url());
@@ -534,7 +534,7 @@ impl Storage for StorageImpl {
 
     async fn video_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool> {
         self.video_storage
-            .video_saved(&ctx.config.video_path, &self.db_pool, url)
+            .video_saved(&ctx.config.video_path(), &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("video_saved(url={}) failed: {e}", url);
@@ -548,7 +548,7 @@ impl Storage for StorageImpl {
             .inspect_err(|e| {
                 error!("get_picture_path(url={}) failed: {e}", url);
             })?;
-        Ok(path.map(|p| ctx.config.picture_path.join(p)))
+        Ok(path.map(|p| ctx.config.picture_path().join(p)))
     }
 
     async fn get_attached_infos(&self, post_id: i64) -> Result<Vec<PictureInfo>> {
@@ -657,7 +657,7 @@ impl Storage for StorageImpl {
 
     async fn delete_picture(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()> {
         self.pic_storage
-            .delete_picture(&ctx.config.picture_path, &self.db_pool, url)
+            .delete_picture(&ctx.config.picture_path(), &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("delete_picture(url={}) failed: {e}", url);
@@ -665,7 +665,7 @@ impl Storage for StorageImpl {
     }
 
     async fn delete_picture_by_url(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()> {
-        let picture_path = &ctx.config.picture_path;
+        let picture_path = ctx.config.picture_path();
         // Get the relative path from database
         if let Some(relative_path) = picture::get_picture_path(&self.db_pool, url)
             .await
@@ -689,8 +689,8 @@ impl Storage for StorageImpl {
     }
 
     async fn delete_post(&self, ctx: Arc<TaskContext>, id: i64, deep: bool) -> Result<()> {
-        let picture_path = ctx.config.picture_path.clone();
-        let video_path = ctx.config.video_path.clone();
+        let picture_path = ctx.config.picture_path();
+        let video_path = ctx.config.video_path();
 
         let Some(post) = post::get_post(&self.db_pool, id).await.inspect_err(|e| {
             error!("delete_post(id={}, deep={}) get_post failed: {e}", id, deep);
@@ -854,12 +854,9 @@ mod local_tests {
 
     async fn setup_task_context() -> (Arc<TaskContext>, TempDir) {
         let temp_dir = TempDir::new().unwrap();
-        let picture_path = temp_dir.path().join("pictures");
-        let video_path = temp_dir.path().join("videos");
 
         let config = Config {
-            picture_path,
-            video_path,
+            data_dir: temp_dir.path().to_path_buf(),
             ..Default::default()
         };
 

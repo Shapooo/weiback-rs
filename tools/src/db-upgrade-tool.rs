@@ -37,13 +37,15 @@ fn load_core_config() -> Result<weiback::config::Config> {
             continue;
         }
         let content = std::fs::read_to_string(&path)?;
-        if let Ok(app) = toml::from_str::<AppFile>(&content)
-            && let Some(core) = app.core
-        {
-            return Ok(core);
-        }
-        // Legacy flat backend-only file.
-        return Ok(toml::from_str(&content)?);
+        let mut core: weiback::config::Config = match toml::from_str::<AppFile>(&content) {
+            Ok(AppFile { core: Some(core) }) => core,
+            // Legacy flat backend-only file.
+            _ => toml::from_str(&content)?,
+        };
+        // 旧配置把 db / 图片等路径分开写，这里收敛回 data_dir。
+        let value: toml::Value = toml::from_str(&content)?;
+        core.absorb_legacy_paths(&weiback::config::legacy_paths_from_toml(&value));
+        return Ok(core);
     }
     Ok(Default::default())
 }
@@ -113,7 +115,7 @@ async fn start() -> Result<()> {
     let core_config = load_core_config()?;
     info!("Config loaded.");
 
-    let final_db_path = core_config.db_path.clone();
+    let final_db_path = core_config.db_path();
     let timestamp = chrono::Local::now().format("%Y%m%d").to_string();
     let temp_db_filename = format!(
         "{}-{}.db",
@@ -132,7 +134,7 @@ async fn start() -> Result<()> {
     let new_db_pool = create_temp_db_pool(&temp_db_path).await?;
     info!("New database pool created and migrations run.");
 
-    let pic_path = core_config.picture_path.clone();
+    let pic_path = core_config.picture_path();
     let mut upgrader = Upgrader::new(old_db_pool.clone(), new_db_pool.clone(), pic_path).await?;
 
     match user_version {

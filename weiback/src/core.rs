@@ -108,15 +108,15 @@ impl Core {
 
     /// Returns the currently configured session file path.
     pub fn session_path(&self) -> Result<PathBuf> {
-        Ok(self.config.read()?.session_path.clone())
+        Ok(self.config.read()?.session_path())
     }
 
     /// Replaces the in-memory backend configuration.
     ///
     /// Takes effect for subsequently created tasks and logins. A change of
-    /// `db_path` does not reopen the database; a change of `session_path`
-    /// applies to the next login/session restore. Restart the app to fully
-    /// apply path changes.
+    /// `data_dir` / `db_name` does not reopen the database; a change of the
+    /// derived session path applies to the next login/session restore.
+    /// Restart the app to fully apply path changes.
     pub fn apply_config(&self, config: Config) -> Result<()> {
         *self.config.write()? = config;
         Ok(())
