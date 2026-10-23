@@ -2642,6 +2642,7 @@ dependencies = [
  "tracing-subscriber",
  "turbojpeg",
  "weiback",
+ "weiback-player",
  "winresource",
 ]
 
@@ -8875,6 +8876,15 @@ dependencies = [
  "uuid",
  "walkdir",
  "weibosdk-rs",
+]
+
+[[package]]
+name = "weiback-player"
+version = "0.3.1"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

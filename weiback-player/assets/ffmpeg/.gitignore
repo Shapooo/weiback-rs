@@ -1,0 +1,4 @@
+# 二进制不入库：体积大、且要按平台/许可挑选（见 README.md）
+*
+!README.md
+!.gitignore

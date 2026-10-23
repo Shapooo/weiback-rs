@@ -1,0 +1,18 @@
+[package]
+name = "weiback-player"
+version.workspace = true
+edition.workspace = true
+description = "WeiBack 播放内核：ffmpeg 子进程解码 → RGBA 帧流（与 UI 框架无关）"
+
+# 只做“把文件变成一帧帧 RGBA”这一件事：不依赖 gpui、不依赖 tokio。
+# UI 侧（gpui-app）负责把帧送进 GPU；两边通过 `FrameSource` / `Player` 对接。
+[lib]
+name = "weiback_player"
+path = "src/lib.rs"
+
+[dependencies]
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
