@@ -14,18 +14,19 @@ use crate::components::sidebar::render_sidebar;
 use crate::components::task_monitor::TaskMonitor;
 use crate::views::about::AboutView;
 use crate::views::explorer::ExplorerView;
+use crate::views::failures::FailuresView;
 use crate::views::manage::ManageView;
 use crate::views::online_backup::OnlineBackupView;
 use crate::views::settings::SettingsView;
 use crate::views::user::UserView;
 
-/// 导航页面，与 Tauri 版路由一一对应：
-/// `/online-backup` `/explorer` `/manage` `/user` `/settings` `/about`
+/// 导航页面。`Failures` 是 GPUI 版新增的「下载失败」页。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NavPage {
     OnlineBackup,
     Explorer,
     Manage,
+    Failures,
     User,
     Settings,
     About,
@@ -37,6 +38,7 @@ impl NavPage {
             NavPage::OnlineBackup,
             NavPage::Explorer,
             NavPage::Manage,
+            NavPage::Failures,
             NavPage::User,
             NavPage::Settings,
             NavPage::About,
@@ -48,6 +50,7 @@ impl NavPage {
             NavPage::OnlineBackup => "备 份",
             NavPage::Explorer => "内容浏览",
             NavPage::Manage => "数据维护",
+            NavPage::Failures => "下载失败",
             NavPage::User => "用 户",
             NavPage::Settings => "设 置",
             NavPage::About => "关 于",
@@ -60,6 +63,7 @@ impl NavPage {
             NavPage::OnlineBackup => "在线备份任务",
             NavPage::Explorer => "内容浏览与处理",
             NavPage::Manage => "全局数据维护",
+            NavPage::Failures => "下载失败重试",
             NavPage::User => "用户账号管理",
             NavPage::Settings => "设置",
             NavPage::About => "关于",
@@ -71,6 +75,7 @@ impl NavPage {
             NavPage::OnlineBackup => "/online-backup",
             NavPage::Explorer => "/explorer",
             NavPage::Manage => "/manage",
+            NavPage::Failures => "/failures",
             NavPage::User => "/user",
             NavPage::Settings => "/settings",
             NavPage::About => "/about",
@@ -89,6 +94,7 @@ pub struct WeibackApp {
     online_backup: Entity<OnlineBackupView>,
     explorer: Entity<ExplorerView>,
     manage: Entity<ManageView>,
+    failures: Entity<FailuresView>,
     user: Entity<UserView>,
     settings: Entity<SettingsView>,
     about: Entity<AboutView>,
@@ -107,6 +113,7 @@ impl WeibackApp {
             online_backup: cx.new(|cx| OnlineBackupView::new(window, cx, monitor.clone())),
             explorer: cx.new(|cx| ExplorerView::new(window, cx, monitor.clone())),
             manage: cx.new(|cx| ManageView::new(monitor.clone(), cx)),
+            failures: cx.new(|cx| FailuresView::new(window, cx, monitor.clone())),
             user: cx.new(|cx| UserView::new(window, cx)),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
             about: cx.new(|_| AboutView),
@@ -125,6 +132,10 @@ impl WeibackApp {
                 let view = self.explorer.clone();
                 ExplorerView::ensure_first_query(&view, handle, cx);
             }
+            if page == NavPage::Failures {
+                // 常驻视图不会重建：进页重查一次，任务/外部改动都能看到。
+                self.failures.update(cx, |v, cx| v.reload(cx));
+            }
             if page == NavPage::User {
                 // GPUI 视图常驻内存，切换显示不会重建：进用户页主动重查，
                 // 对标 Tauri 版 `User.tsx` 进页 `checkLoginState`。
@@ -142,6 +153,10 @@ impl WeibackApp {
 
     pub fn sidebar_collapsed(&self) -> bool {
         self.sidebar_collapsed
+    }
+
+    pub fn failures(&self) -> Entity<FailuresView> {
+        self.failures.clone()
     }
 
     pub fn task_monitor(&self) -> Entity<TaskMonitor> {
@@ -216,6 +231,7 @@ impl Render for WeibackApp {
                         NavPage::OnlineBackup => self.online_backup.clone().into_any_element(),
                         NavPage::Explorer => self.explorer.clone().into_any_element(),
                         NavPage::Manage => self.manage.clone().into_any_element(),
+                        NavPage::Failures => self.failures.clone().into_any_element(),
                         NavPage::User => self.user.clone().into_any_element(),
                         NavPage::Settings => self.settings.clone().into_any_element(),
                         NavPage::About => self.about.clone().into_any_element(),

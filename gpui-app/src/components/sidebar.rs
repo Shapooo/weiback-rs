@@ -3,6 +3,7 @@
 //!（`TaskMonitor::render_sidebar_downloads`，无下载时不占位）.
 
 use gpui_kit::component::StyledExt as _;
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
@@ -20,6 +21,7 @@ impl NavPage {
             NavPage::OnlineBackup => IconName::CloudDownload,
             NavPage::Explorer => IconName::Archive,
             NavPage::Manage => IconName::Database,
+            NavPage::Failures => IconName::CircleAlert,
             NavPage::User => IconName::CircleUser,
             NavPage::Settings => IconName::Settings,
             NavPage::About => IconName::Info,
@@ -31,17 +33,23 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
     let current = app.current();
     let entity = cx.entity();
 
+    // 下载失败条目数：>0 时在菜单项右侧显示徽标（数据来自常驻的失败页视图）。
+    let failed_count = app.failures().read(cx).count();
     let menu = SidebarMenu::new().children(NavPage::all().iter().map(|p| {
         let page = *p;
         let entity = entity.clone();
-        SidebarMenuItem::new(page.title())
+        let mut item = SidebarMenuItem::new(page.title())
             .icon(page.icon())
             .active(page == current)
             .on_click(move |_, _, cx| {
                 // SidebarMenuItem 的回调只有 `&mut App`，
                 // 用 entity 句柄回到 WeibackApp 上更新导航状态。
                 cx.update_entity(&entity, |this, cx| this.navigate(page, cx));
-            })
+            });
+        if page == NavPage::Failures && failed_count > 0 {
+            item = item.suffix(move |_, _| Badge::new().count(failed_count));
+        }
+        item
     }));
 
     let collapsed = app.sidebar_collapsed();
