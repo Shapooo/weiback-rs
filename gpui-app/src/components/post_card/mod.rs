@@ -3,8 +3,11 @@
 //! 子包分层（UI 与逻辑分离）：
 //! - [`model`] —— 纯展示模型（无 gpui 依赖）：头部数据、角标种类、删除文案、尺寸常量；
 //! - [`actions`] —— 后端动作 + 点击冒泡边界契约（必读，见该模块文档）；
-//! - [`async_image`] —— 异步图片 Entity（最小接口对外）；
 //! - 本文件 —— `PostCardView` 状态 + 薄渲染组装（只读模型，不做判定）。
+//!
+//! 图片与富文本都在别处：异步图片实体见 [`crate::components::async_image`]，
+//! 正文排版见 [`crate::components::rich_text`]——两者都不认识本模块，本模块
+//! 通过 [`ImageLoadObserver`] 实现与两个回调把它们接起来。
 //!
 //! 覆盖：头像（先查 LRU 缓存，未命中异步加载，失败回退用户名首字母）、用户名、时间 + id、
 //! 富文本正文（链接/@/话题/表情行内图，见 `rich_text`）、转发框、
@@ -14,13 +17,14 @@
 //! 对标 Tauri 版删除对话框）；删除成功经 `on_deleted` 回调刷新列表。
 
 mod actions;
-mod async_image;
 mod model;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
-pub use async_image::AsyncImage;
+pub use crate::components::async_image::AsyncImage;
 pub(crate) use model::attached_id;
 pub use model::{CARD_GRID_GAP_PX, CARD_MAX_WIDTH_PX, CARD_MIN_WIDTH_PX};
 
@@ -38,6 +42,7 @@ use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 use weiback::models::UrlStruct;
 
 use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
 
@@ -73,6 +78,39 @@ pub struct PostCardView {
     on_preview: Option<OnPreview>,
 }
 
+/// 尾部批量刷新的合并窗口：一屏几十张图各自完成时，合并成一次重排。
+const CARD_REFRESH_DELAY: Duration = Duration::from_millis(60);
+
+/// 卡片的图片刷新策略（[`ImageLoadObserver`] 的卡片实现）。
+///
+/// 图片中枢只知道"要刷新"，不知道刷什么、何时刷；这里用 `paint_scheduled`
+/// 门闩保证同一卡片的多次完成只排一个定时器，`60ms` 后统一 `notify`。
+/// 这样通用图片管线不必认识 `PostCardView`。
+struct CardObserver(WeakEntity<PostCardView>);
+
+impl ImageLoadObserver for CardObserver {
+    fn schedule_refresh(&self, cx: &mut App) {
+        let Some(card) = self.0.upgrade() else {
+            return;
+        };
+        // 已有定时器在途：本批并入那一次刷新即可。
+        if card.update(cx, |c, _| c.paint_scheduled) {
+            return;
+        }
+        card.update(cx, |c, _| c.paint_scheduled = true);
+        let eid = card.entity_id();
+        cx.to_async()
+            .spawn(async move |cx: &mut AsyncApp| {
+                cx.background_executor().timer(CARD_REFRESH_DELAY).await;
+                cx.update(|cx| {
+                    card.update(cx, |c, _| c.paint_scheduled = false);
+                    cx.notify(eid);
+                });
+            })
+            .detach();
+    }
+}
+
 impl PostCardView {
     pub fn new(
         info: PostInfo,
@@ -80,8 +118,9 @@ impl PostCardView {
         cx: &mut Context<Self>,
         on_deleted: Option<OnDeleted>,
     ) -> Self {
-        // 子图完成后经中枢回填、由本卡批量刷新，需要把自己传给子图。
-        let owner = cx.entity().downgrade();
+        // 子图完成后经中枢回填，由本卡合并成一次尾缘刷新：把"刷新策略"交给子图，
+        // 而不是把自己（`Entity<PostCardView>`）泄露给图片中枢。
+        let owner: Rc<dyn ImageLoadObserver> = Rc::new(CardObserver(cx.entity().downgrade()));
         let post_user = info.post.user.as_ref();
         let avatar = cx.new(|cx| {
             UserAvatar::new(
@@ -126,12 +165,6 @@ impl PostCardView {
             on_image: None,
             on_preview: None,
         }
-    }
-
-    /// 图片批量刷新的门闩（`image_loader::dispatch` 在 `&mut App` 上下文调用）：
-    /// 置 `true` 表示已有尾缘定时器在途，避免同卡重复排队。
-    pub(crate) fn set_paint_scheduled(&mut self, scheduled: bool) {
-        self.paint_scheduled = scheduled;
     }
 
     /// 切换展开模式（预览弹窗创建后调用，首绘前无需 notify 也可）：
@@ -256,14 +289,33 @@ impl PostCardView {
         &'a self,
         text: &'a str,
         url_struct: Option<&'a UrlStruct>,
-        view: &'a Entity<Self>,
+        view: &Entity<Self>,
     ) -> rich_text::TextSource<'a> {
+        // 富文本只认回调：这里把"本卡的表情子图"和"本卡的灯箱"包成两个闭包，
+        // 富文本模块因此不必认识 `PostCardView`（此前它 `use super::post_card`）。
+        let emoji_card = view.clone();
+        let pic_card = view.clone();
         rich_text::TextSource {
             text,
             emoji_map: &self.info.emoji_map,
             url_struct,
             inline_map: &self.info.inline_map,
-            card: view,
+            emoji_image: Arc::new(move |image_id, cx: &App| {
+                emoji_card
+                    .read(cx)
+                    .emoji_entity(image_id)
+                    .and_then(|entity| entity.read(cx).loaded_image())
+            }),
+            on_inline_pic: Arc::new(move |pic_id, window, cx| {
+                Self::fire_on_image(
+                    &pic_card,
+                    AttachedImage::Normal {
+                        id: pic_id.to_string(),
+                    },
+                    window.window_handle(),
+                    cx,
+                );
+            }),
         }
     }
 

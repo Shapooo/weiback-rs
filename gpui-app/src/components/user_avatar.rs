@@ -13,7 +13,7 @@ use gpui_kit::component::Size;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::*;
 
-use super::post_card::AsyncImage;
+use super::async_image::AsyncImage;
 
 /// 用户头像视图（Entity）：构造即起加载，渲染由框架按 entity 依赖自动刷新。
 pub struct UserAvatar {

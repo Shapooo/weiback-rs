@@ -19,6 +19,7 @@ pub mod media_failure;
 pub mod message;
 pub mod models;
 pub mod storage;
+pub mod text;
 pub mod utils;
 
 #[cfg(test)]

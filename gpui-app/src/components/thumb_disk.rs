@@ -12,84 +12,21 @@
 //!   由 actor 持久化；运行时快照放在本模块静态里（`spawn_blocking`
 //!   上下文拿不到 `cx` / `Global`）。
 //! - 并发约束：调用方跑在 GPUI 前台执行器上（无 Tokio reactor），所有
-//!   `tokio::fs` 必须发生在 `tokio_handle` 常驻 runtime 内——对外入口
+//!   `tokio::fs` 必须发生在 `crate::runtime::handle` 常驻 runtime 内——对外入口
 //!   （`read`/`stats`/`clear`）内部自行 `spawn` 转一手，调用方只管 await。
 //!   直接在 GPUI 上下文里 `tokio::fs::read` 会 panic（no reactor）。
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::{Global, ImageFormat};
+use gpui_kit::ImageFormat;
 use tracing::{debug, info, warn};
 
-use crate::backend::tokio_handle;
-use crate::config::UiConfig;
-
-/// 缩略图磁盘缓存的运行时设置（`UiConfig` 的前端子集，`Global` + 静态各存一份）。
-#[derive(Debug, Clone)]
-pub struct ThumbCacheSettings {
-    pub enabled: bool,
-    pub dir: PathBuf,
-    pub max_mb: u64,
-}
-
-impl Global for ThumbCacheSettings {}
-
-impl Default for ThumbCacheSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            dir: default_thumb_dir(),
-            max_mb: 512,
-        }
-    }
-}
-
-impl From<&UiConfig> for ThumbCacheSettings {
-    fn from(ui: &UiConfig) -> Self {
-        Self {
-            enabled: ui.thumb_cache_enabled,
-            dir: ui.thumb_cache_dir.clone(),
-            max_mb: ui.thumb_cache_max_mb,
-        }
-    }
-}
-
-fn current() -> &'static RwLock<ThumbCacheSettings> {
-    static CURRENT: OnceLock<RwLock<ThumbCacheSettings>> = OnceLock::new();
-    CURRENT.get_or_init(|| RwLock::new(ThumbCacheSettings::default()))
-}
-
-/// 应用新设置（启动时由 `init_backend` 调一次，之后每次 `SetThumbCache` 调一次）。
-pub fn apply_settings(settings: ThumbCacheSettings) {
-    match current().write() {
-        Ok(mut guard) => *guard = settings,
-        Err(_) => warn!("thumb cache settings lock poisoned, update skipped"),
-    }
-}
-
-pub fn settings() -> ThumbCacheSettings {
-    current()
-        .read()
-        .map(|guard| guard.clone())
-        .unwrap_or_default()
-}
-
-/// 默认目录：`cache_dir/weiback/.thumbs`（可被系统清理，纯派生缓存语义正确）。
-pub fn default_thumb_dir() -> PathBuf {
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("weiback/.thumbs")
-}
-
-/// 生效目录（配置里恒为具体路径）。
-pub fn resolve_dir() -> PathBuf {
-    settings().dir
-}
+use crate::prefs;
+use crate::runtime::handle;
 
 /// 文件名 stem：blob_id 是 URL 文件名派生的，可能含各种字符，只保留
 /// 文件系统安全字符并截断，避免超长文件名。
@@ -122,12 +59,12 @@ const READ_EXTS: [&str; 10] = [
 /// 调用方跑在 GPUI 前台执行器上（没有 Tokio reactor 上下文），文件 IO
 /// 必须经由常驻 runtime 转一手；`JoinHandle` 的 await 本身不依赖上下文。
 pub async fn read(id: &str) -> Option<Vec<u8>> {
-    if !settings().enabled {
+    if !prefs::thumb().enabled {
         return None;
     }
-    let dir = resolve_dir();
+    let dir = prefs::thumb().dir;
     let stem = stem(id);
-    tokio_handle()
+    handle()
         .spawn(async move {
             for ext in READ_EXTS {
                 let path = dir.join(format!("{stem}.{ext}"));
@@ -155,13 +92,13 @@ pub fn spawn_write(id: String, bytes: Vec<u8>, format: ImageFormat) {
     if bytes.is_empty() {
         return;
     }
-    let current = settings();
+    let current = prefs::thumb();
     if !current.enabled {
         return;
     }
     let dir = current.dir.clone();
     let max_bytes = current.max_mb.saturating_mul(1024 * 1024);
-    tokio_handle().spawn(async move {
+    handle().spawn(async move {
         if let Err(e) = write_atomic(&dir, &stem(&id), format.extension(), &bytes).await {
             warn!("thumb cache write failed for {id}: {e}");
             return;
@@ -290,8 +227,8 @@ pub struct ThumbStats {
 
 pub async fn stats() -> ThumbStats {
     // 见 `read`：调用方可能在 GPUI 执行器上，经 runtime 转一手。
-    let dir = resolve_dir();
-    tokio_handle()
+    let dir = prefs::thumb().dir;
+    handle()
         .spawn(async move { scan(&dir).await })
         .await
         .map(|r| {
@@ -319,8 +256,8 @@ pub fn format_bytes(bytes: u64) -> String {
 /// 清空整个缩略图目录（只删派生缓存，原图不受影响），返回清理前的统计。
 pub async fn clear() -> io::Result<ThumbStats> {
     // 见 `read`：调用方可能在 GPUI 执行器上，经 runtime 转一手。
-    let dir = resolve_dir();
-    tokio_handle()
+    let dir = prefs::thumb().dir;
+    handle()
         .spawn(async move {
             let before = scan(&dir)
                 .await
@@ -366,7 +303,7 @@ mod tests {
             std::process::id(),
             now_secs()
         ));
-        apply_settings(ThumbCacheSettings {
+        prefs::apply_settings(crate::prefs::ThumbCacheSettings {
             enabled: true,
             dir: dir.clone(),
             max_mb: 512,
@@ -379,7 +316,7 @@ mod tests {
 
             // 写入 → 命中（`write_atomic` 本体只在 runtime 内调，
             // 这里用同款 spawn 包一层，避免测试线程自带 reactor）。
-            let written = tokio_handle()
+            let written = handle()
                 .spawn({
                     let dir = dir.clone();
                     async move { write_atomic(&dir, &stem("pic1"), "jpg", b"fake-jpeg").await }
@@ -390,7 +327,7 @@ mod tests {
             assert_eq!(read("pic1").await.unwrap(), b"fake-jpeg");
 
             // 同 id 已有产物，后写跳过（先到先得，跨重启一致）。
-            tokio_handle()
+            handle()
                 .spawn({
                     let dir = dir.clone();
                     async move { write_atomic(&dir, &stem("pic1"), "png", b"other").await }

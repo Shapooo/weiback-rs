@@ -12,10 +12,8 @@ pub const CARD_MIN_WIDTH_PX: f32 = 320.0;
 pub const CARD_MAX_WIDTH_PX: f32 = 520.0;
 pub const CARD_GRID_GAP_PX: f32 = 12.0;
 
-/// 缩略图边长（与 Tauri 版一致，单图亦然）。
-pub(crate) const THUMBNAIL_PX: f32 = 70.0;
-/// 头像直径。
-pub(crate) const AVATAR_PX: f32 = 36.0;
+/// 缩略图边长：唯一来源是 `async_image::THUMB_PX`（图片实体自身要用它定盒）。
+pub(crate) use crate::components::async_image::THUMB_PX as THUMBNAIL_PX;
 /// LIVE 角标字号（对标 Tauri 版 9px）。
 pub(crate) const LIVE_BADGE_PX: f32 = 9.0;
 /// 角标距缩略图边缘（对标 Tauri 版 4px）。

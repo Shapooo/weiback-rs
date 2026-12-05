@@ -14,7 +14,6 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Entity, Global};
-use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{oneshot, watch};
 use tracing::{error, info, warn};
@@ -33,8 +32,9 @@ use weiback::media_failure::FailedMediaEntry;
 use weiback::models::User;
 
 use crate::components::task_monitor::{FADE_TICK, TaskMonitor};
-use crate::components::thumb_disk::{self, ThumbCacheSettings};
 use crate::config as app_config;
+use crate::prefs::{self, ThumbCacheSettings};
+use crate::runtime;
 
 /// 通道上传输的错误（`weiback::Error` 已实现友好 `Display`，直接转字符串）。
 pub type BackendResult<T> = Result<T, String>;
@@ -327,21 +327,6 @@ impl MediaDownloaderStatusListener for GpuiBridge {
     }
 }
 
-static TOKIO_RT: std::sync::OnceLock<Runtime> = std::sync::OnceLock::new();
-
-/// 常驻 tokio runtime（`Core` 内部大量 `tokio::spawn`，必须有 multi_thread runtime 托底）。
-pub fn tokio_handle() -> tokio::runtime::Handle {
-    TOKIO_RT
-        .get_or_init(|| {
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .expect("build tokio runtime for weiback Core")
-        })
-        .handle()
-        .clone()
-}
-
 /// actor 主循环：跑在 tokio 上，独占执行所有 `Core` 调用。
 ///
 /// `session_ready` 是会话恢复的门控：恢复任务（文件 + 可能的网络刷新）
@@ -456,7 +441,7 @@ async fn actor_loop(
             BackendCommand::SetThumbCache { settings, reply } => {
                 let r = (|| {
                     app_config::update_thumb_cache_on_disk(&settings).map_err(from_sync)?;
-                    thumb_disk::apply_settings(settings);
+                    prefs::apply_settings(settings);
                     Ok(())
                 })();
                 respond(reply, r)
@@ -538,11 +523,10 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
     );
 
     // 缩略图磁盘缓存的运行时快照 + Global（设置页初值来源；Core 成败不影响）。
-    let thumb_settings = ThumbCacheSettings::from(&app_cfg.ui);
-    thumb_disk::apply_settings(thumb_settings.clone());
-    cx.set_global(thumb_settings);
+    // 缩略图缓存的运行时快照：`prefs` 是唯一真相，设置页也从这里读。
+    prefs::apply_ui(&app_cfg.ui);
 
-    let handle = tokio_handle();
+    let handle = runtime::handle();
     let _guard = handle.enter();
     let (core, mut worker) = match CoreBuilder::new(app_cfg.core.clone()).build() {
         Ok(v) => v,

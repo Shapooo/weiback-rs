@@ -29,7 +29,7 @@ use weiback::config::Config;
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
-use crate::components::thumb_disk::ThumbCacheSettings;
+use crate::prefs::{self, ThumbCacheSettings};
 
 mod ops;
 use ops::{QUALITY_DEFS, quality_to_idx, spawn_load};
@@ -68,11 +68,9 @@ impl SettingsView {
         let text = |window: &mut Window, cx: &mut Context<Self>, ph: &str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
-        // 缩略图设置的初值：启动时 `init_backend` 已按磁盘值设好 Global。
-        let thumb_init: ThumbCacheSettings = cx
-            .try_global::<ThumbCacheSettings>()
-            .cloned()
-            .unwrap_or_default();
+        // 缩略图设置的初值：启动时 `init_backend` 已把磁盘值灌进 `prefs`，
+        // 与 `thumb_disk` 实际读写的是同一份快照（不再有第二份 Global）。
+        let thumb_init: ThumbCacheSettings = prefs::thumb();
         let thumb_dir_text = thumb_init.dir.to_string_lossy().into_owned();
         let thumb_max_text = thumb_init.max_mb.to_string();
         let this = Self {

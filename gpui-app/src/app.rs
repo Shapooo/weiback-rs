@@ -1,5 +1,11 @@
-//! 根 Entity：只保留页面分发 + 侧边栏折叠状态。
-//! 各页面的输入框、选项等状态由各视图 Entity 自己持有（见 `views/`）。
+//! 组合根：页面分发 + 侧边栏状态。
+//!
+//! 这里是唯一允许"认识所有页面"的地方：每个页面是不同 `Entity<T>`，所以
+//! "页面 → 实体"的 `match` 必须留在这里；页面的标题与图标则统一来自
+//! [`crate::nav::PAGES`]，不在此重复。各页面的输入框、选项等状态由各视图
+//! Entity 自己持有（见 `views/`）。
+
+use std::rc::Rc;
 
 use gpui_kit::component::sidebar::SidebarToggleButton;
 use gpui_kit::component::status_bar::StatusBar;
@@ -9,9 +15,9 @@ use gpui_kit_assets::IconName;
 use tracing::debug;
 
 use crate::backend::BackendStatus;
-
-use crate::components::sidebar::render_sidebar;
+use crate::components::sidebar::{OnNav, SidebarModel, render_sidebar};
 use crate::components::task_monitor::TaskMonitor;
+use crate::nav::NavPage;
 use crate::views::about::AboutView;
 use crate::views::explorer::ExplorerView;
 use crate::views::failures::FailuresView;
@@ -19,57 +25,6 @@ use crate::views::manage::ManageView;
 use crate::views::online_backup::OnlineBackupView;
 use crate::views::settings::SettingsView;
 use crate::views::user::UserView;
-
-/// 导航页面。`Failures` 是 GPUI 版新增的「下载失败」页。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum NavPage {
-    OnlineBackup,
-    Explorer,
-    Manage,
-    Failures,
-    User,
-    Settings,
-    About,
-}
-
-impl NavPage {
-    pub fn all() -> &'static [NavPage] {
-        &[
-            NavPage::OnlineBackup,
-            NavPage::Explorer,
-            NavPage::Manage,
-            NavPage::Failures,
-            NavPage::User,
-            NavPage::Settings,
-            NavPage::About,
-        ]
-    }
-
-    pub fn title(&self) -> &'static str {
-        match self {
-            NavPage::OnlineBackup => "备 份",
-            NavPage::Explorer => "内容浏览",
-            NavPage::Manage => "数据维护",
-            NavPage::Failures => "下载失败",
-            NavPage::User => "用 户",
-            NavPage::Settings => "设 置",
-            NavPage::About => "关 于",
-        }
-    }
-
-    /// 内容区顶部大标题（与原 Tauri 版页面标题对齐）。
-    pub fn page_title(&self) -> &'static str {
-        match self {
-            NavPage::OnlineBackup => "在线备份任务",
-            NavPage::Explorer => "内容浏览与处理",
-            NavPage::Manage => "全局数据维护",
-            NavPage::Failures => "下载失败重试",
-            NavPage::User => "用户账号管理",
-            NavPage::Settings => "设置",
-            NavPage::About => "关于",
-        }
-    }
-}
 
 pub struct WeibackApp {
     current: NavPage,
@@ -86,12 +41,21 @@ pub struct WeibackApp {
     user: Entity<UserView>,
     settings: Entity<SettingsView>,
     about: Entity<AboutView>,
+    /// 侧边栏点击回调：持弱引用回到自身，避免 `Entity` ↔ `Rc` 成环。
+    /// 只建一次（不是每帧新建），侧边栏只认这个闭包，不认识 `WeibackApp`。
+    on_nav: OnNav,
 }
 
 impl WeibackApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, backend_status: BackendStatus) -> Self {
-        debug!("WeibackApp created, page=OnlineBackup");
+        debug!("WeibackApp created, page={:?}", NavPage::OnlineBackup);
         let monitor = cx.new(|_| TaskMonitor::new());
+        let weak = cx.entity().downgrade();
+        let on_nav: OnNav = Rc::new(move |page, _window, cx| {
+                if let Some(this) = weak.upgrade() {
+                    this.update(cx, |app, cx| app.navigate(page, cx));
+                }
+            });
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
@@ -105,13 +69,14 @@ impl WeibackApp {
             user: cx.new(|cx| UserView::new(window, cx)),
             settings: cx.new(|cx| SettingsView::new(window, cx)),
             about: cx.new(|_| AboutView),
+            on_nav,
         }
     }
 
     pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
         if self.current != page {
             self.current = page;
-            debug!("navigate to {} ({:?})", page.page_title(), page);
+            debug!("navigate to {} ({:?})", page.heading(), page);
             if page == NavPage::Explorer {
                 // GPUI 视图常驻内存，构造时不再自动查询：首次进内容浏览页才查
                 // 第 1 页，避免启动即在后台拉起整页图片（查询 → 建卡 →
@@ -135,20 +100,21 @@ impl WeibackApp {
         }
     }
 
-    pub fn current(&self) -> NavPage {
-        self.current
-    }
-
-    pub fn sidebar_collapsed(&self) -> bool {
-        self.sidebar_collapsed
-    }
-
-    pub fn failures(&self) -> Entity<FailuresView> {
-        self.failures.clone()
-    }
-
     pub fn task_monitor(&self) -> Entity<TaskMonitor> {
         self.monitor.clone()
+    }
+
+    /// 当前页面的实体（唯一需要具体类型的地方，无法表驱动）。
+    fn page_content(&self, page: NavPage) -> AnyElement {
+        match page {
+            NavPage::OnlineBackup => self.online_backup.clone().into_any_element(),
+            NavPage::Explorer => self.explorer.clone().into_any_element(),
+            NavPage::Manage => self.manage.clone().into_any_element(),
+            NavPage::Failures => self.failures.clone().into_any_element(),
+            NavPage::User => self.user.clone().into_any_element(),
+            NavPage::Settings => self.settings.clone().into_any_element(),
+            NavPage::About => self.about.clone().into_any_element(),
+        }
     }
 
     /// 底部窄状态栏（对标 story StatusBar Application 节）：
@@ -187,12 +153,20 @@ impl WeibackApp {
 impl Render for WeibackApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current;
+        // 徽标数据在这里取（组合根知道所有页面），侧边栏只收结果。
+        let failed_count = self.failures.read(cx).count();
+        let sidebar = SidebarModel {
+            current,
+            collapsed: self.sidebar_collapsed,
+            failed_count,
+            monitor: self.monitor.clone(),
+        };
         h_flex()
             .size_full()
             .relative()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(render_sidebar(self, cx))
+            .child(render_sidebar(sidebar, self.on_nav.clone(), cx))
             .child(
                 v_flex()
                     .flex_1()
@@ -213,17 +187,9 @@ impl Render for WeibackApp {
                                         cx.notify();
                                     })),
                             )
-                            .child(div().text_xl().font_bold().child(current.page_title())),
+                            .child(div().text_xl().font_bold().child(current.heading())),
                     )
-                    .child(div().flex_1().min_h_0().child(match current {
-                        NavPage::OnlineBackup => self.online_backup.clone().into_any_element(),
-                        NavPage::Explorer => self.explorer.clone().into_any_element(),
-                        NavPage::Manage => self.manage.clone().into_any_element(),
-                        NavPage::Failures => self.failures.clone().into_any_element(),
-                        NavPage::User => self.user.clone().into_any_element(),
-                        NavPage::Settings => self.settings.clone().into_any_element(),
-                        NavPage::About => self.about.clone().into_any_element(),
-                    }))
+                    .child(div().flex_1().min_h_0().child(self.page_content(current)))
                     .child(self.render_status_bar(cx)),
             )
     }

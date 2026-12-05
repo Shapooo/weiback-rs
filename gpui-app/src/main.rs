@@ -3,6 +3,9 @@ mod backend;
 mod close_guard;
 mod components;
 mod config;
+mod nav;
+mod prefs;
+mod runtime;
 mod views;
 
 use gpui_kit::AppContext;

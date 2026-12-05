@@ -1,3 +1,4 @@
+pub mod async_image;
 pub mod image_cache;
 pub mod image_loader;
 pub mod lightbox;

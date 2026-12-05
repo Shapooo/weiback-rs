@@ -15,23 +15,32 @@
 //! - 只跑在 GPUI 前台执行器上（`Mutex` 仅作 `Sync` 容器，与 `image_cache` 同理）。
 //! - [`BackendClient`] 的 `get_picture_blob` await 不占 UI 线程（挂起即让出）。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::*;
 use image::{ImageDecoder as _, ImageEncoder as _};
 use tracing::debug;
 
-use crate::backend::{BackendClient, tokio_handle};
+use crate::backend::BackendClient;
+use crate::runtime::handle;
 use crate::components::image_cache::{
     CachedImage, cached_full, cached_thumb, store_full, store_thumb,
 };
-use crate::components::post_card::{AsyncImage, PostCardView};
+use crate::components::async_image::AsyncImage;
 use crate::components::thumb_disk;
 
-/// 批量刷新的尾缘窗口：散落在串行 fetch 各完成点（~10ms 间隔）的回填合并为一次重排。
-const BATCH_DELAY: Duration = Duration::from_millis(60);
+/// 图片就绪后的刷新策略（由宿主实现）。
+///
+/// 中枢只管"取图 + 分发"，**不管何时重绘**：卡片希望把同一批完成合并成一次
+/// 尾缘刷新，灯箱/独立头像则直接通知自己。此前中枢直接持有
+/// `WeakEntity<PostCardView>` 并调卡片的字段，导致通用图片管线只能服务卡片。
+pub trait ImageLoadObserver {
+    /// 一批图片已就位。实现方自行合并刷新（可重复调用，需幂等）。
+    fn schedule_refresh(&self, cx: &mut App);
+}
 /// 缩略图边长：显示尺寸 2x（内容 70px / 头像 36px，盖住 hidpi，仍是 KB 级）。
 pub(crate) const THUMB_EDGE_CONTENT: u32 = 140;
 pub(crate) const THUMB_EDGE_AVATAR: u32 = 72;
@@ -47,34 +56,33 @@ struct Key {
 
 struct Waiter {
     image: WeakEntity<AsyncImage>,
-    /// 所属卡片；`None` = 灯箱单图，完成直接通知。
-    owner: Option<WeakEntity<PostCardView>>,
+    /// 宿主刷新策略；`None` = 灯箱单图，完成直接通知图片自身。
+    owner: Option<Rc<dyn ImageLoadObserver>>,
 }
 
-fn inflight() -> &'static Mutex<HashMap<Key, Vec<Waiter>>> {
-    static INFLIGHT: OnceLock<Mutex<HashMap<Key, Vec<Waiter>>>> = OnceLock::new();
-    INFLIGHT.get_or_init(|| Mutex::new(HashMap::new()))
+thread_local! {
+    /// 在途登记表。**只在 GPUI 前台线程访问**（`AsyncImage::new` 建图与
+    /// `finish_*` 回填都在前台执行器上），所以不必是 `Send`——观察者是
+    /// `Rc<dyn ImageLoadObserver>`，天然不可跨线程。
+    static INFLIGHT: RefCell<HashMap<Key, Vec<Waiter>>> = RefCell::new(HashMap::new());
 }
 
 /// 登记等待者；返回 `true` 表示你是首个调用者，需要负责 `spawn` 起拉取。
 /// 后到者只挂等待，fetch 完成时一并分发（多卡同图只发一次后端请求）。
 fn subscribe(id: String, full: bool, waiter: Waiter) -> bool {
-    match inflight().lock() {
-        Ok(mut m) => {
-            use std::collections::hash_map::Entry;
-            match m.entry(Key { id, full }) {
-                Entry::Occupied(mut e) => {
-                    e.get_mut().push(waiter);
-                    false
-                }
-                Entry::Vacant(e) => {
-                    e.insert(vec![waiter]);
-                    true
-                }
+    INFLIGHT.with(|cell| {
+        use std::collections::hash_map::Entry;
+        match cell.borrow_mut().entry(Key { id, full }) {
+            Entry::Occupied(mut e) => {
+                e.get_mut().push(waiter);
+                false
+            }
+            Entry::Vacant(e) => {
+                e.insert(vec![waiter]);
+                true
             }
         }
-        Err(_) => true,
-    }
+    })
 }
 
 /// 首个请求者调用：登记缩略图等待。返回 `true` 时调用方须 `spawn` 起拉取。
@@ -84,7 +92,7 @@ fn subscribe(id: String, full: bool, waiter: Waiter) -> bool {
 pub(crate) fn subscribe_thumb(
     id: String,
     image: WeakEntity<AsyncImage>,
-    owner: Option<WeakEntity<PostCardView>>,
+    owner: Option<Rc<dyn ImageLoadObserver>>,
 ) -> bool {
     subscribe(id, false, Waiter { image, owner })
 }
@@ -314,7 +322,7 @@ async fn process_bytes(bytes: &[u8], edge: Option<u32>) -> Option<ThumbOut> {
     }
     debug!("thumb downscale: bytes={} edge={edge}", bytes.len());
     let owned = bytes.to_vec();
-    tokio_handle()
+    handle()
         .spawn_blocking(move || make_thumb(owned, edge))
         .await
         .ok()?
@@ -323,21 +331,17 @@ async fn process_bytes(bytes: &[u8], edge: Option<u32>) -> Option<ThumbOut> {
 /// 回填分发：在前台执行器上写各等待者状态、按卡批量通知。
 /// 目标 entity 已销毁（翻页）则跳过——天然取消晚到的回填。
 fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
-    let waiters = inflight()
-        .lock()
-        .ok()
-        .and_then(|mut m| {
-            m.remove(&Key {
-                id: id.to_string(),
-                full,
-            })
+    let waiters = INFLIGHT.with(|cell| {
+        cell.borrow_mut().remove(&Key {
+            id: id.to_string(),
+            full,
         })
-        .unwrap_or_default();
+    });
+    let waiters = waiters.unwrap_or_default();
     if waiters.is_empty() {
         return;
     }
     debug!("image ready: id={id} full={full} waiters={}", waiters.len());
-    let mut owner_weaks: HashMap<EntityId, WeakEntity<PostCardView>> = HashMap::new();
     for w in waiters {
         let applied = w
             .image
@@ -345,12 +349,9 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
         if applied.is_err() {
             continue;
         }
-        match w.owner {
-            Some(owner) => {
-                if let Some(entity) = owner.upgrade() {
-                    owner_weaks.entry(entity.entity_id()).or_insert(owner);
-                }
-            }
+        match &w.owner {
+            // 宿主决定何时重绘（卡片内部已做幂等合并）。
+            Some(owner) => owner.schedule_refresh(cx),
             // 灯箱单图：一次完成一次通知，无需批量。
             None => {
                 if let Some(entity) = w.image.upgrade() {
@@ -358,27 +359,6 @@ fn dispatch(id: &str, full: bool, outcome: Option<CachedImage>, cx: &mut App) {
                 }
             }
         }
-    }
-    // 同一卡片的多个完成合并为一次尾缘刷新。
-    for (eid, owner) in owner_weaks {
-        if owner
-            .update(cx, |card, _| card.set_paint_scheduled(true))
-            .is_err()
-        {
-            continue;
-        }
-        let async_cx = cx.to_async();
-        async_cx
-            .spawn(async move |cx: &mut AsyncApp| {
-                cx.background_executor().timer(BATCH_DELAY).await;
-                cx.update(|cx| {
-                    owner
-                        .update(cx, |card, _| card.set_paint_scheduled(false))
-                        .ok();
-                    cx.notify(eid);
-                });
-            })
-            .detach();
     }
 }
 

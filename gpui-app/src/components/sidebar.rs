@@ -1,6 +1,11 @@
 //! 侧边栏导航：使用 gpui-kit 自带的 `Sidebar` 组件族。
-//! 点击菜单项切换 `WeibackApp` 的当前页面；底部 footer 常驻下载列表
-//!（`TaskMonitor::render_sidebar_downloads`，无下载时不占位）.
+//!
+//! 只认两样输入：[`SidebarModel`]（当前页 / 徽标数 / 折叠态 / 下载列表）
+//! 与 `on_nav` 回调。**不认识 `WeibackApp`，也不认识任何具体页面**——此前它
+//! 直接 import 组合根模块，并 `failures().read(cx)` 穿透到失败页内部计数，
+//! 构成"通用组件反向依赖组合根"的环。徽标数现在由组合根算好放进模型。
+
+use std::rc::Rc;
 
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::component::badge::Badge;
@@ -8,51 +13,45 @@ use gpui_kit::component::h_flex;
 use gpui_kit::component::sidebar::{
     Sidebar, SidebarFooter, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem,
 };
-use gpui_kit::{AppContext as _, *};
-use gpui_kit_assets::IconName;
+use gpui_kit::*;
 
-use crate::app::{NavPage, WeibackApp};
 use crate::components::logo::logo;
+use crate::components::task_monitor::TaskMonitor;
+use crate::nav::{NavPage, PAGES};
 
-impl NavPage {
-    /// 每个导航项的图标（Lucide 图标集，见 gpui-kit-assets）。
-    pub fn icon(&self) -> IconName {
-        match self {
-            NavPage::OnlineBackup => IconName::CloudDownload,
-            NavPage::Explorer => IconName::Archive,
-            NavPage::Manage => IconName::Database,
-            NavPage::Failures => IconName::CircleAlert,
-            NavPage::User => IconName::CircleUser,
-            NavPage::Settings => IconName::Settings,
-            NavPage::About => IconName::Info,
-        }
-    }
+/// 侧边栏一帧所需的全部数据（由组合根组装）。
+pub struct SidebarModel {
+    pub current: NavPage,
+    pub collapsed: bool,
+    /// 「下载失败」菜单项右上角的徽标数。
+    pub failed_count: usize,
+    /// 底部常驻下载列表的数据源。
+    pub monitor: Entity<TaskMonitor>,
 }
 
-pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl IntoElement {
-    let current = app.current();
-    let entity = cx.entity();
+/// 导航点击回调：`(目标页, window, app)`，由组合根提供（内部转 `navigate`）。
+pub type OnNav = Rc<dyn Fn(NavPage, &mut Window, &mut App)>;
 
-    // 下载失败条目数：>0 时在菜单项右侧显示徽标（数据来自常驻的失败页视图）。
-    let failed_count = app.failures().read(cx).count();
-    let menu = SidebarMenu::new().children(NavPage::all().iter().map(|p| {
-        let page = *p;
-        let entity = entity.clone();
-        let mut item = SidebarMenuItem::new(page.title())
-            .icon(page.icon())
-            .active(page == current)
-            .on_click(move |_, _, cx| {
-                // SidebarMenuItem 的回调只有 `&mut App`，
-                // 用 entity 句柄回到 WeibackApp 上更新导航状态。
-                cx.update_entity(&entity, |this, cx| this.navigate(page, cx));
-            });
-        if page == NavPage::Failures && failed_count > 0 {
-            item = item.suffix(move |_, _| Badge::new().count(failed_count));
+pub fn render_sidebar(
+    model: SidebarModel,
+    on_nav: OnNav,
+    cx: &mut App,
+) -> impl IntoElement {
+    let menu = SidebarMenu::new().children(PAGES.iter().map(|meta| {
+        let page = meta.page;
+        let on_nav = on_nav.clone();
+        let mut item = SidebarMenuItem::new(page.nav_title())
+            .icon(meta.icon)
+            .active(page == model.current)
+            .on_click(move |_, window, cx| on_nav(page, window, cx));
+        if page == NavPage::Failures && model.failed_count > 0 {
+            let count = model.failed_count;
+            item = item.suffix(move |_, _| Badge::new().count(count));
         }
         item
     }));
 
-    let collapsed = app.sidebar_collapsed();
+    let collapsed = model.collapsed;
     let mut bar = Sidebar::new("weiback-sidebar")
         .collapsed(collapsed)
         .w(px(220.))
@@ -74,8 +73,7 @@ pub fn render_sidebar(app: &WeibackApp, cx: &mut Context<WeibackApp>) -> impl In
         })
         .child(SidebarGroup::new("导航").child(menu));
     // 下载列表回到左侧底部：窄栏下无位可排（进度见底部状态栏），直接不画。
-    if !collapsed && let Some(downloads) = app.task_monitor().read(cx).render_sidebar_downloads(cx)
-    {
+    if !collapsed && let Some(downloads) = model.monitor.read(cx).render_sidebar_downloads(cx) {
         bar = bar.footer(SidebarFooter::new().child(downloads));
     }
     bar

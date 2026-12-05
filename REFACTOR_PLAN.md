@@ -282,6 +282,23 @@ pub const PAGES: &[PageMeta] = &[ /* 7 行 */ ];
 
 **验收**：`scripts/check-layers.sh`（§5）通过；`grep -rn "crate::app::" gpui-app/src/components` 为空。
 
+**状态：已完成。** 与方案原文的差异（都是执行时的更好选择，不是妥协）：
+
+| 项 | 方案原文 | 实际做法 | 原因 |
+|---|---|---|---|
+| `ThumbCacheSettings` 命名 | 改名 `ThumbSettings` | 保持原名 | 纯改名会污染 7 个文件的 diff，收益为零 |
+| 缩略图设置传递 | 保留 GPUI `Global` + 静态两份 | **删掉 `Global`**，`prefs::thumb()` 单一出口 | 两份快照就是"设置页读一份、实际 IO 读另一份"的病根 |
+| 图片中枢的观察者 | 「`EntityId` + 刷新回调」 | `trait ImageLoadObserver { fn schedule_refresh(&self, cx) }`，卡片自己实现 | 批量刷新的**策略**（60ms 尾缘合并）属于卡片，中枢不该知道 |
+| `INFLIGHT` 在途表 | 未提 | `Mutex<HashMap>` → `thread_local! { RefCell }` | 观察者是 `Rc`，`static` 要求 `Send`；中枢本来就只在 GPUI 前台线程跑，改成线程局部反而更诚实 |
+| 页面表 | 元数据 + 内容构造都进 `nav.rs` | `nav.rs` 只放元数据；"页面 → 实体"仍在 `app.rs`（1 个 `match`） | 内容构造必须出现具体 `Entity<T>`，放 `nav.rs` 会让叶子反向依赖组合根 |
+| `services/` 目录 | 新建目录搬家 | 文件暂留 `components/` | 本轮价值在"断环"，大规模挪路径会淹没 diff 且加剧与 `player` 分支的冲突 |
+| 富文本回调类型 | `Rc<dyn Fn>` | `Arc<dyn Fn + Send + Sync>` | `MarkdownPlugin` / `on_link_click` 要求线程安全外壳（实测编译错误） |
+| `weiback::text` | 计划内 | 已落地（正则 + `pic_url_to_id` 的公开面） | 前端不再直接摸 `utils` 内部常量 |
+
+副作用（有意为之）：`AsyncImage` 的尺寸常量收敛到 `async_image::{THUMB_PX, AVATAR_PX}`，
+`post_card::model` 改成 `pub(crate) use ... as THUMBNAIL_PX`，尺寸只留一个真值。
+
+
 ### P2 收口桥接（改动量：中，行为有细微变更）
 
 **1）命令对象取代上帝枚举** — 这是本方案的核心简化。
@@ -477,31 +494,14 @@ impl From<PostInfo> for CardData { /* 全部投影逻辑在这 */ }
 
 ## 5. 架构守卫（把规则变成 CI）
 
-`scripts/check-layers.sh`，`set -e`，命中即失败：
+**已落地：[`scripts/check-layers.sh`](scripts/check-layers.sh)**（P1 完成时随提交加入，不再在此重复一份代码——两份清单就是两份真相）。
 
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-src=gpui-app/src
-bad() { echo "❌ LAYER: $1" >&2; exit 1; }
+脚本分两段：
 
-# R1 单向：组件/服务不得反向依赖组合根
-grep -rn "crate::app" "$src/components" "$src/services" 2>/dev/null && bad "components/services 不得依赖 app"
-# R3 叶子无依赖
-grep -rn "crate::\(backend\|components\|views\|config\)" "$src/prefs.rs" "$src/nav.rs" "$src/runtime.rs" && bad "叶子模块必须零 crate 依赖"
-# 图片中枢与富文本不认识卡片
-grep -rn "post_card" "$src/services/image_loader.rs" "$src/components/rich_text" && bad "通用组件不得依赖 post_card"
-# 桥接层不含 UI 策略
-grep -rn "Notification\|Window" "$src/backend" && bad "backend 不得出现 Window/Notification"
-# R4 防腐单点
-grep -rn "weiback::models" "$src" --include=*.rs | grep -v "$src/acl.rs" && bad "weiback::models 只允许出现在 acl.rs"
-# 运行时硬约束
-grep -rn "unbounded_channel" "$src" && bad "禁止无界通道"
-grep -rn "InconsistentTask" "$src" && bad "配置错误不得用 InconsistentTask"
-echo "✅ layers ok"
-```
+- **致命项**（当前已满足，违反即退出码 1）：`components` 不依赖 `crate::app`；`prefs`/`nav`/`runtime` 零 crate 内依赖；`image_loader` 与 `rich_text` 不依赖 `post_card`；`config`/`prefs` 不依赖 `components`；`thumb_disk` 不依赖 `backend`；配置错误不得包成 `InconsistentTask`。
+- **待办项**（只打印计数，不失败）：`backend` 里的 `Window`/`Notification`、`BackendCommand` 枚举、无界通道、跨组件 `read_global`、UI 直接使用 `weiback::models`——随 P2/P4/P5 逐项清零后提升为致命项。
 
-把 `grep` 换成 `rg` 更快，但要保证 CI 里存在。这个脚本是本次重构"防回弹"的关键——否则半年后又会有人用 `Global` 把环接回去。
+这个脚本是本次重构"防回弹"的关键——否则半年后又会有人用 `Global` 把环接回去。建议直接挂进 CI 和 `cargo clippy` 那一步之前。
 
 ---
 

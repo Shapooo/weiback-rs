@@ -11,7 +11,8 @@ use gpui_kit::{AppContext as _, *};
 use tracing::debug;
 use weiback::core::task::AttachedImage;
 
-use super::post_card::{AsyncImage, attached_id};
+use super::async_image::AsyncImage;
+use super::post_card::attached_id;
 
 /// 灯箱关闭回调（图片点击，由父视图清状态）。
 pub type OnLightboxClose = Rc<dyn Fn(&mut App)>;

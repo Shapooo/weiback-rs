@@ -8,7 +8,7 @@
 //! 对标 Tauri `Emoji`）。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
@@ -16,11 +16,14 @@ use gpui_kit::base::{
 };
 use gpui_kit::*;
 use regex::Regex;
-use weiback::core::task::AttachedImage;
 use weiback::models::UrlStruct;
-use weiback::utils::{AT_EXPR, EMAIL_EXPR, EMOJI_EXPR, TOPIC_EXPR, URL_EXPR};
+use weiback::text::{AT_EXPR, EMAIL_EXPR, EMOJI_EXPR, TOPIC_EXPR, URL_EXPR};
 
-use super::post_card::PostCardView;
+/// 表情成图查询：`Arc` + `Send/Sync` 是因为 `MarkdownPlugin` / `TextView` 的
+/// 处理器要求线程安全的回调（实际调用仍在 UI 线程）。
+type EmojiImageFn = dyn Fn(&str, &App) -> Option<Arc<Image>> + Send + Sync;
+/// 内嵌图点击回调（同上，要求线程安全外壳）。
+type InlinePicFn = dyn Fn(&str, &mut Window, &mut App) + Send + Sync;
 
 /// 行内表情边长（约 1.2em，对标 Tauri 版）。
 pub(crate) const EMOJI_PX: f32 = 18.0;
@@ -216,7 +219,8 @@ fn encode_query(raw: &str) -> String {
 /// 加载中 / 失败 / 无对应 Entity 时返回 `None`，框架降级显示 alt 原文
 ///（对标 Tauri `Emoji` 的文本回退；卡片收到成图通知后重绘即换上图片）。
 struct EmojiPlugin {
-    card: Entity<PostCardView>,
+    /// 表情 id → 已加载图片；由宿主提供（本模块不认识卡片，也不认识图片实体）。
+    emoji_image: Arc<EmojiImageFn>,
 }
 
 impl MarkdownPlugin for EmojiPlugin {
@@ -244,8 +248,7 @@ impl MarkdownPlugin for EmojiPlugin {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let image_id = node.data::<String>()?;
-        let entity = self.card.read(cx).emoji_entity(image_id)?;
-        let image = entity.read(cx).loaded_image()?;
+        let image = (self.emoji_image)(image_id.as_str(), cx)?;
         Some(
             InlineElement::new(
                 img(ImageSource::Image(image))
@@ -262,24 +265,17 @@ impl MarkdownPlugin for EmojiPlugin {
 fn render_text_view(
     id: impl Into<ElementId>,
     markdown: String,
-    card: &Entity<PostCardView>,
+    emoji_image: Arc<EmojiImageFn>,
+    on_inline_pic: Arc<InlinePicFn>,
     max_lines: Option<usize>,
 ) -> AnyElement {
-    let card = card.clone();
     // 全文（max_lines=None）即展开态：文字可选中；缩略态不可选，保证点击展开干脆。
     let mut view = TextView::markdown(id, markdown)
         .selectable(max_lines.is_none())
-        .plugin(EmojiPlugin { card: card.clone() })
+        .plugin(EmojiPlugin { emoji_image })
         .on_link_click(move |url, _, window, cx| {
             if let Some(pic_id) = url.strip_prefix("inline-pic:") {
-                PostCardView::fire_on_image(
-                    &card,
-                    AttachedImage::Normal {
-                        id: pic_id.to_string(),
-                    },
-                    window.window_handle(),
-                    cx,
-                );
+                on_inline_pic(pic_id, window, cx);
             } else {
                 cx.open_url(url);
             }
@@ -290,15 +286,20 @@ fn render_text_view(
     view.text_sm().into_any_element()
 }
 
-/// 正文渲染输入：文本 + 查表 + 所属卡片（表情/内嵌图回查用）。
-/// `render_preview`（缩略：行裁、不可选）与 `render_full`（全文：不限行、可选）
-/// 共用一份输入，模式差异只由 `max_lines` 表达。
+/// 正文渲染输入：文本 + 查表 + 两个宿主回调。
+///
+/// 回调化是为了让本模块不认识"卡片"：表情图怎么取、内嵌图点了做什么，
+/// 都由调用方（卡片模块）决定。`render_preview`（缩略：行裁、不可选）与
+/// `render_full`（全文：不限行、可选）共用一份输入，差异只由 `max_lines` 表达。
 pub struct TextSource<'a> {
     pub text: &'a str,
     pub emoji_map: &'a HashMap<String, String>,
     pub url_struct: Option<&'a UrlStruct>,
     pub inline_map: &'a HashMap<String, String>,
-    pub card: &'a Entity<PostCardView>,
+    /// 表情 id → 已加载图片（`None` = 加载中/失败，框架回退 alt 原文）。
+    pub emoji_image: Arc<EmojiImageFn>,
+    /// 内嵌图点击：宿主负责打开灯箱。
+    pub on_inline_pic: Arc<InlinePicFn>,
 }
 
 /// 卡片缩略正文：换行压成空格（对标 Tauri 预览）→ 分词 → Markdown →
@@ -311,7 +312,13 @@ pub fn render_preview(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyEleme
         src.url_struct,
         src.inline_map,
     ));
-    render_text_view(id, markdown, src.card, Some(PREVIEW_MAX_LINES))
+    render_text_view(
+        id,
+        markdown,
+        src.emoji_image,
+        src.on_inline_pic,
+        Some(PREVIEW_MAX_LINES),
+    )
 }
 
 /// 全文（预览弹窗用，不限行）：`\n` 转硬换行（对标 Tauri `pre-wrap`）
@@ -328,5 +335,5 @@ pub fn render_full(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement 
         src.url_struct,
         src.inline_map,
     ));
-    render_text_view(id, markdown, src.card, None)
+    render_text_view(id, markdown, src.emoji_image, src.on_inline_pic, None)
 }
