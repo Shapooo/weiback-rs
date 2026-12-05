@@ -1,0 +1,133 @@
+# AGENTS.md
+
+This file provides guidance to coding agents working in this repository.
+
+## Project Overview
+
+WeiBack-rs is a desktop application for backing up Weibo (Chinese microblog) data. Version 0.3.1, Apache 2.0 licensed.
+
+The GPUI native frontend (`gpui-app`, binary `weiback-gpui`) is the sole frontend; the legacy Tauri frontend (`tauri-app/`) has been removed.
+
+## Build Commands
+
+### Rust workspace (members: `weiback`, `tools`, `gpui-app`)
+```bash
+cargo build
+cargo check -p gpui-app
+cargo test -p weiback local_ # filter matches `local_tests::` in the test path; `real_tests` need a live Weibo login and are skipped
+cargo clippy -- -D warnings
+cargo build --release
+```
+
+### GPUI app
+```bash
+cargo run -p gpui-app
+```
+
+## Architecture
+
+### Workspace members
+- `weiback` — Core Rust library (the engine, UI-agnostic)
+- `gpui-app` — GPUI native frontend. Binary `weiback-gpui`
+- `tools` — `db-upgrade-tool` binary for migrating v0.2.x databases
+
+### GPUI backend bridge (`gpui-app/src/backend.rs`)
+
+The UI never touches `Arc<Core>` directly. All backend access goes through an **Actor command channel**:
+
+- `BackendCommand` — one variant per backend operation.
+- `BackendClient` (a `Global`, `Clone`) — UI calls `client.query_posts(..).await` etc.; each call sends the command plus a `oneshot` reply channel. Methods take `&self`; clone the client into a task when a `Send` future is needed.
+- `actor_loop` (on a dedicated multi-thread tokio `Runtime` held in a `OnceLock`) — executes all `Core` calls exclusively and replies.
+- `BackendEvent` (`TaskUpdated` / `TaskError` / `DownloaderStatus`) — pushed from `TaskEventListener` + `MediaDownloaderStatusListener` impls over an `mpsc` channel, pumped back on the GPUI foreground executor and surfaced via `gpui-kit` `Notification` (`WindowExt::push_notification`).
+- Session gating: `LoginState`/`Login` wait on a `watch` channel until the background `login_with_session` restore finishes, eliminating a startup race where `login_state` could return `None` before restore completed.
+- `weiback` keeps only engine API used by the GPUI bridge (`Core` is `Send + Sync`); dead Tauri-era shims were removed (`Core::get_and_clear_task_errors`, `models::build_comments`; `check_unfavorited` is `#[cfg(test)]`-only). The UI still never touches `Arc<Core>` directly.
+
+### GPUI UI framework facts (verified, non-obvious)
+
+- Only depend on `gpui-kit = "0.7"` (it re-exports the matching GPUI as `gpui_kit::*`); never add a separate `gpui` dependency (dual-version type conflicts). Icon-rich components need `gpui-kit-assets::AllAssets`.
+- The underlying GPUI is the `gpui-pre` fork, NOT `gpui 0.2`: `AsyncApp::update` / `read_global` return values directly (not `Result`); `AsyncApp` is `!Send` (cannot move into `tokio::spawn` — pump the other direction instead); `AnyWindowHandle` is `Copy + Send`.
+- Window-close veto exists: `window.on_window_should_close(cx, |window, cx| -> bool)` is synchronous — return `false` to cancel a platform close request (open a confirm dialog first; async work cannot run inside). The app owns the `Quit` action (`cmd-q`/`alt-f4`) and the last-window-quit policy (`cx.on_window_closed` → `cx.quit()` when `cx.windows()` is empty). See `gpui-app/src/close_guard.rs`.
+- `Entity::update` returns `R` directly; only `WeakEntity::update` returns `Result`. `Context::subscribe` handlers take 4 args `(view, entity, event, cx)`; `subscribe_in` takes 5 (adds `window`).
+- `Image` for `img()` is built from raw bytes: `Image { format, bytes, id }` where `format` is the `ImageFormat` enum defined in gpui-pre and re-exported by gpui-kit — map from `image::ImageFormat` explicitly after `image::guess_format`.
+- `ref/` contains upstream sources for reference (Zed monorepo, gpui-kit stories). Prefer the stories (`ref/gpui-kit/crates/story/...`) over guessing component APIs.
+
+### Data flow
+```
+[GPUI views/components]
+        |  BackendClient (Global) --BackendCommand--> actor_loop (tokio)
+        |  <------------------ oneshot reply --------
+        |  <--- BackendEvent (mpsc) --- listeners --- progress/errors
+                            |
+                     Arc<Core> (actor-owned)
+                            |
+                  [Core library (weiback/)]
+                           ├── CoreBuilder  — constructs everything
+                           ├── Core          — main orchestrator
+                           ├── TaskManager   — tracks running tasks (only 1 active at a time)
+                           ├── TaskHandler   — executes concrete tasks
+                           ├── PostProcesser — downloads media + inserts posts
+                           ├── ApiClient     — fetches Weibo API
+                           ├── StorageImpl   — SQLite via sqlx + sea-query
+                           ├── ExporterImpl  — HTML export via Tera templates
+                           ├── MediaDownloader — concurrent media download manager
+                           └── ImageValidator — detects deleted image placeholders
+```
+
+### Key entry points
+| File | Purpose |
+|---|---|
+| `gpui-app/src/main.rs` | GPUI entry. stdout tracing init, `gpui_kit::init`, `init_backend`, event pump, window open. `mod backend`, `mod close_guard` live here |
+| `gpui-app/src/backend.rs` | Actor bridge described above |
+| `gpui-app/src/close_guard.rs` | Close intercept: `CloseGuard` global + confirm dialog; wired to `on_window_should_close` / `Quit` / `on_window_closed` in `main.rs` |
+| `gpui-app/src/config.rs` | `AppConfig` file IO (`core` + `ui` sections); runtime writes go through the actor (`SetConfig`/`SetDarkMode`), never directly from UI code |
+| `gpui-app/src/app.rs` | `WeibackApp` root entity: `NavPage` routing + sidebar state |
+| `gpui-app/src/views/` | 7 pages: `online_backup`, `explorer/` (`mod.rs` + `ops.rs`), `manage`, `failures`, `user`, `settings/` (`mod.rs` + `ops.rs`), `about` (+ `common`) |
+| `gpui-app/src/components/` | `task_monitor` (global task/downloader state + `has_pending`), `sidebar`, `post_card/`, `user_selector`, `lightbox`, `image_loader`/`image_cache`, `rich_text`, `ui`, plus `logo`/`thumb_disk`/`user_avatar` |
+| `weiback/src/builder.rs` | `CoreBuilder::new(config).build()` returns `(Arc<Core>, DownloaderWorker)`; the media downloader is wired with the failed-media recorder |
+| `weiback/src/media_failure.rs` | Failed-media list: `MediaSpec` (download identity), JSON store, `MediaFailureRecorder` used by the downloader worker |
+
+### GPUI frontend patterns
+- **State**: per-view Entities + `BackendClient` global. No router library: `WeibackApp.current: NavPage` + match.
+- **Async**: `cx.spawn` (foreground, futures need not be `Send`) + `AsyncApp::update` / `AnyWindowHandle::update` to get a `Window` for notifications.
+- **Errors**: `notify_error` / `notify_success` / `notify_info` in `backend.rs` (kit `Notification`).
+- **Lists**: `ScrollableElement` trait (`.overflow_y_scrollbar().id(..)`) + theme `ScrollbarMode::Scrolling` set in `main.rs`. Explorer waterfall = explicit columns + round-robin (flex-wrap aligns rows; true masonry needs manual columns).
+- **Selects**: kit `Select` (`SelectState::new(vec, Some(IndexPath::default().row(i)))` + `subscribe_in` on `SelectEvent::Confirm`); borderless in-input variant via `.appearance(false)` as `Input::prefix` (see form story).
+- **API layer**: `BackendClient` methods only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
+- **Close intercept**: `TaskMonitor::has_pending` (in-progress task or active/queued downloads) drives `close_guard.rs`; no file saving on exit is needed — config/session/DB are all write-through (`SetConfig`/`SetDarkMode` persist via the actor, session on login, SQLite per batch).
+- **Config**: `AppConfig { version, core, ui }` file IO lives only in `config.rs`; UI code never writes files directly.
+- **Failed media page**: `views/failures.rs` reads the list through `BackendClient` (`list_failed_media` / `retry_failed_media` / `clear_failed_media`), reloads when `TaskMonitor` goes busy → idle, and drives the sidebar badge via `FailuresView::count()`.
+
+### Data directory, config, failed-media list
+
+- `weiback::Config` has ONE user-facing path setting: `data_dir` (plus optional `db_name`, file name only). Everything else derives from it — `db_path()`, `session_path()`, `picture_path()`, `video_path()`, `failed_media_path()`. Avoid adding further user-facing absolute-path fields (`dev_mode_out_dir` under `dev-mode` and the UI-level `thumb_cache_dir` are the existing exceptions).
+- Legacy split paths (`db_path` / `picture_path` / `session_path`) are migrated on load (`gpui-app/src/config.rs::migrate_split_paths`): `data_dir` = parent of the old `picture_path` (pictures are stored with relative paths, so the root must not change), `db_name` = old db file name, old session file copied over. An old `video_path` is not read; it is re-derived from `data_dir`.
+- The failed-media list lives in `<data_dir>/failed_media.json`, deliberately NOT in SQLite: the DB is the user's backup archive, this file is transient runtime state that can be deleted at any time.
+- Downloads record success/failure at the worker's result sink (`DownloaderWorker::run`), not in `PostProcesser` — backups finish before in-flight downloads do.
+- Retrying goes through `TaskRequest::RetryFailedMedia` and waits per item (`download_media_with_result`), so progress matches the list state.
+
+### Database
+SQLite via `sqlx` + `sea-query`. Migrations in `weiback/migrations/` are embedded and applied at runtime via `sqlx::migrate!()` (`weiback/src/storage/database.rs`).
+
+### External dependency
+`weibosdk-rs` from Shapooo/weibosdk-rs fork — handles Weibo session, login, and API calls.
+
+## Notable Build-time Behavior
+
+- `weiback/build.rs` scans `resources/samples/invalid/` at compile time and generates perceptual hash constants (`INVALID_HASHES`, `SAMPLE_GRAY_MIN`, `SAMPLE_GRAY_MAX`) into `invalid_consts.rs` (written to `OUT_DIR`). These are used by `image_validator` to detect "image deleted" placeholders. Reruns when that directory changes.
+- HTML export templates in `weiback/templates/` are embedded with `include_str!` and parsed by `tera` on first use (`weiback/src/html_generator.rs`), not at build time.
+
+## Dev-mode Feature
+
+Add `"dev-mode"` to `rust-analyzer.cargo.features` in VS Code settings (already configured in `.vscode/settings.json`). This exposes `DevApiClient` which saves raw Weibo API responses for debugging.
+
+## Logging
+
+GPUI app: stdout via `tracing_subscriber::fmt` (no log file).
+
+## CI/Releases
+
+GitHub Actions (`release.yml`) builds GPUI installers/binaries (`publish-gpui`) + `db-upgrade-tool` (`upload-db-upgrade-tool`) on git tags matching `v[0-9]+.*`. Releases page: https://github.com/Shapooo/weiback-rs/releases
+
+## Database Upgrade for v0.2.x Users
+
+Users coming from v0.2.x must run the `db-upgrade-tool` binary (available on the releases page) from the same directory as their old `weiback.db` before using v0.3.x.

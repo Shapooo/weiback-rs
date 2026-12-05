@@ -45,7 +45,7 @@ fn respond<T>(tx: Reply<T>, r: Result<T, weiback::error::Error>) {
     let _ = tx.send(r.map_err(|e| e.to_string()));
 }
 
-/// 发往后端 actor 的命令，一一对应 Tauri 版 26 个 command 的业务语义。
+/// 发往后端 actor 的命令，每个后端操作一个变体。
 /// 短任务直接回结果；长任务回 `Ok(())` 表示已入队，进度走 [`BackendEvent`]。
 pub enum BackendCommand {
     GetSmsCode {
