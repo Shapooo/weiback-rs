@@ -46,7 +46,6 @@ pub struct SettingsView {
     adv_timeout: Entity<InputState>,
     adv_data_dir: Entity<InputState>,
     adv_db_name: Entity<InputState>,
-    adv_dev_path: Entity<InputState>,
     quality_select: Entity<SelectState<Vec<&'static str>>>,
     quality_idx: usize,
     dark_mode: bool,
@@ -85,7 +84,6 @@ impl SettingsView {
             adv_timeout: text(window, cx, "默认 10"),
             adv_data_dir: text(window, cx, "点击右侧“选择…”或手动输入"),
             adv_db_name: text(window, cx, "默认 weiback.db"),
-            adv_dev_path: text(window, cx, ""),
             quality_select: cx.new(|cx| {
                 SelectState::new(
                     QUALITIES.to_vec(),
@@ -323,9 +321,7 @@ impl SettingsView {
 
     /// 表单是否与快照不一致（不一致才允许保存/重置）。
     ///
-    /// 只比较会进 `collect_config` 的字段：`dark_mode` 是纯 UI 状态，
-    /// `adv_dev_path` 当前不参与收集（与保存一致，见 `collect_config`），
-    /// 两者都不计入。
+    /// 只比较会进 `collect_config` 的字段：`dark_mode` 是纯 UI 状态，不计入。
     fn is_dirty(&self, cx: &App) -> bool {
         let Some(base) = self.snapshot.as_ref() else {
             return false;
@@ -613,12 +609,6 @@ impl SettingsView {
                 field()
                     .label("接口超时时间（秒）")
                     .child(Input::new(&self.adv_timeout)),
-            )
-            .child(
-                field()
-                    .label("开发者模式输出路径")
-                    .description("当前版本该项不会被读取和保存")
-                    .child(Input::new(&self.adv_dev_path)),
             )
             .child(
                 field()

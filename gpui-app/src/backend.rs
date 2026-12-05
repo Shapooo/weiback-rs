@@ -483,8 +483,9 @@ async fn actor_loop(
 }
 
 fn from_sync(e: impl std::fmt::Display) -> weiback::error::Error {
-    // 同步锁/配置错误统一包成 InconsistentTask，避免引入新变体。
-    weiback::error::Error::InconsistentTask(e.to_string())
+    // 配置写盘 / 同步原语失败：走 ConfigError（`error.rs` 已有该变体），
+    // 不要塞进 InconsistentTask——那会让"任务状态不一致"的语义失真。
+    weiback::error::Error::ConfigError(e.to_string())
 }
 
 /// 等待会话恢复完成。`borrow_and_update + changed` 是标准无竞态写法：

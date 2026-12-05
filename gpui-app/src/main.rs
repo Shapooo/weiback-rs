@@ -24,8 +24,9 @@ fn window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
 }
 
 fn main() {
-    // 日志等级约定：error=后端/基础设施失败，warn=输入校验失败或未实现功能，
-    // info=用户发起的关键操作已提交/完成，debug=状态流转与生命周期。
+    // 日志等级约定：error=后端/基础设施失败，warn=输入校验失败或可恢复异常
+    //（降级启动、需重启才生效的变更），info=用户发起的关键操作已提交/完成，
+    // debug=状态流转与生命周期。
     // 默认：第三方依赖只收 warn（含 gpui 自身），weiback 与本程序（weiback_gpui）
     // 走 info；可用 RUST_LOG 覆盖（如 RUST_LOG=debug）。
     tracing_subscriber::fmt()

@@ -19,3 +19,8 @@ target/
 # cargo-packager 输出（GPUI 安装包/压缩包）与暂存目录
 /dist/
 /gpui-app/dist/
+
+# 本地凭据与开发环境变量：会话文件可能含登录态，任何情况下都不要入库
+**/.env
+**/.env.local
+**/session.json

@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use weiback::config::Config as CoreConfig;
 
-/// 当前大配置文件版本号（预留迁移用）。
+/// 当前大配置文件版本号。
+///
+/// 用途：读到更高版本的配置时（用户降级安装）给出告警——结构体没有
+/// `deny_unknown_fields`，未知字段会在下一次落盘时被静默丢弃。
 pub const APP_CONFIG_VERSION: u32 = 1;
 
 fn default_version() -> u32 {
@@ -30,8 +33,6 @@ use crate::components::thumb_disk::{ThumbCacheSettings, default_thumb_dir};
 pub struct UiConfig {
     /// 暗色模式（此前为纯内存状态，现持久化）。
     pub dark_mode: bool,
-    /// 侧边栏折叠状态。
-    pub sidebar_collapsed: bool,
     /// 缩略图磁盘缓存开关（默认开；关了只停读停写，旧文件留着可手动清理）。
     #[serde(default = "default_thumb_enabled")]
     pub thumb_cache_enabled: bool,
@@ -55,7 +56,6 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             dark_mode: false,
-            sidebar_collapsed: false,
             thumb_cache_enabled: default_thumb_enabled(),
             thumb_cache_dir: default_thumb_dir(),
             thumb_cache_max_mb: default_thumb_max_mb(),
@@ -143,6 +143,13 @@ pub fn load() -> anyhow::Result<AppConfig> {
     let value: toml::Value = toml::from_str(&content)?;
     if value.get("core").is_some() || value.get("version").is_some() {
         let mut app: AppConfig = toml::from_str(&content)?;
+        if app.version > APP_CONFIG_VERSION {
+            warn!(
+                "config version {} is newer than supported {APP_CONFIG_VERSION}; \
+                 unknown fields will be dropped on the next save",
+                app.version
+            );
+        }
         if migrate_split_paths(&value, &mut app.core) {
             save_to(&app, &path)?;
             debug!(
@@ -228,4 +235,29 @@ pub fn update_thumb_cache_on_disk(settings: &ThumbCacheSettings) -> anyhow::Resu
     app.ui.thumb_cache_dir = settings.dir.clone();
     app.ui.thumb_cache_max_mb = settings.max_mb;
     save(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 老配置里残留的 `ui.sidebar_collapsed` 必须仍能加载。
+    ///
+    /// 该字段已删除（折叠状态改为纯运行时，不再假装持久化）。`UiConfig` 没有
+    /// `deny_unknown_fields`，多余键应被静默忽略——否则升级/降级都会打不开。
+    #[test]
+    fn legacy_sidebar_collapsed_key_is_ignored() {
+        let app: AppConfig = toml::from_str("[ui]\nsidebar_collapsed = true\n").unwrap();
+        assert!(!app.ui.dark_mode);
+        assert!(app.ui.thumb_cache_enabled);
+        assert_eq!(app.ui.thumb_cache_max_mb, 512);
+    }
+
+    /// 更高版本号只告警、不拒载（降级安装不该直接打不开应用）。
+    #[test]
+    fn newer_version_still_parses() {
+        let app: AppConfig = toml::from_str("version = 99\n").unwrap();
+        assert_eq!(app.version, 99);
+        assert_eq!(app.ui.thumb_cache_max_mb, 512, "缺省的 ui 节应补默认值");
+    }
 }

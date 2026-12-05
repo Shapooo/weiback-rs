@@ -69,18 +69,6 @@ impl NavPage {
             NavPage::About => "关于",
         }
     }
-
-    pub fn route(&self) -> &'static str {
-        match self {
-            NavPage::OnlineBackup => "/online-backup",
-            NavPage::Explorer => "/explorer",
-            NavPage::Manage => "/manage",
-            NavPage::Failures => "/failures",
-            NavPage::User => "/user",
-            NavPage::Settings => "/settings",
-            NavPage::About => "/about",
-        }
-    }
 }
 
 pub struct WeibackApp {
@@ -102,7 +90,7 @@ pub struct WeibackApp {
 
 impl WeibackApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, backend_status: BackendStatus) -> Self {
-        debug!("WeibackApp created, route=/online-backup");
+        debug!("WeibackApp created, page=OnlineBackup");
         let monitor = cx.new(|_| TaskMonitor::new());
         Self {
             current: NavPage::OnlineBackup,
@@ -123,7 +111,7 @@ impl WeibackApp {
     pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
         if self.current != page {
             self.current = page;
-            debug!("navigate to {} ({})", page.title(), page.route());
+            debug!("navigate to {} ({:?})", page.page_title(), page);
             if page == NavPage::Explorer {
                 // GPUI 视图常驻内存，构造时不再自动查询：首次进内容浏览页才查
                 // 第 1 页，避免启动即在后台拉起整页图片（查询 → 建卡 →
