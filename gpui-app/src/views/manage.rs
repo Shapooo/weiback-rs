@@ -18,8 +18,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 use tracing::{error, info};
-use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
 use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
+use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, BackendResult, StartTask};
@@ -339,7 +339,11 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        |client| async move { client.call(StartTask(TaskRequest::CleanupOutdatedAvatars)).await },
+                        |client| async move {
+                            client
+                                .call(StartTask(TaskRequest::CleanupOutdatedAvatars))
+                                .await
+                        },
                     )],
                 ))
         });
@@ -461,9 +465,7 @@ impl ManageView {
                                         format_bytes(freed.bytes)
                                     ),
                                 ),
-                                Err(e) => {
-                                    notify_error(window, cx, "清理缩略图缓存失败", e)
-                                }
+                                Err(e) => notify_error(window, cx, "清理缩略图缓存失败", e),
                             });
                             done.update(cx, |v, cx| {
                                 v.busy = None;
@@ -523,7 +525,11 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        |client| async move { client.call(StartTask(TaskRequest::CleanupInvalidPictures)).await },
+                        |client| async move {
+                            client
+                                .call(StartTask(TaskRequest::CleanupInvalidPictures))
+                                .await
+                        },
                     )],
                 ))
         });

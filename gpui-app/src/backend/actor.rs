@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::FutureExt as _;
-use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::App;
+use gpui_kit::component::theme::{Theme, ThemeMode};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
@@ -72,7 +72,9 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
     let (event_tx, event_rx) = mpsc::unbounded_channel::<BackendEvent>();
     let (cmd_tx, cmd_rx) = mpsc::channel::<Envelope>(CMD_QUEUE);
     let (restore_tx, session_rx) = watch::channel(false);
-    let bridge = GpuiBridge { tx: event_tx.clone() };
+    let bridge = GpuiBridge {
+        tx: event_tx.clone(),
+    };
 
     let app_cfg = match app_config::load_or_create() {
         Ok(cfg) => cfg,
@@ -239,7 +241,12 @@ mod tests {
     #[tokio::test]
     async fn supervise_passes_success_through() {
         let fut = Box::pin(async { Ok::<_, weiback::error::Error>(7u8) });
-        assert_eq!(supervise("Test", Some(Duration::from_secs(1)), fut).await.unwrap(), 7);
+        assert_eq!(
+            supervise("Test", Some(Duration::from_secs(1)), fut)
+                .await
+                .unwrap(),
+            7
+        );
     }
 
     /// panic 不逃逸：转成 `Crashed`，actor 还能继续处理下一个操作。

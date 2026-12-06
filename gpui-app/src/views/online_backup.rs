@@ -19,10 +19,10 @@ use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOpt
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, LoginState, StartTask};
-use crate::ui_bridge::{notify_error, notify_success};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
+use crate::ui_bridge::{notify_error, notify_success};
 use tracing::{error, info, warn};
 
 /// 备份类型下拉（顺序与 Tauri 版一致）。
@@ -171,13 +171,11 @@ impl OnlineBackupView {
                 },
             };
             let result = client
-                .call(StartTask(TaskRequest::BackupUser(
-                    BackupUserPostsOptions {
-                        num_pages,
-                        uid,
-                        backup_type,
-                    },
-                )))
+                .call(StartTask(TaskRequest::BackupUser(BackupUserPostsOptions {
+                    num_pages,
+                    uid,
+                    backup_type,
+                })))
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {

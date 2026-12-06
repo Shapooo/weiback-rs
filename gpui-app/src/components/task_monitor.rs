@@ -324,3 +324,106 @@ fn media_id(url: &str) -> &str {
         None => url,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // 精确导入：`use super::*` 会把 gpui 的 `test` 宏带进来，覆盖 `#[test]`。
+    use std::time::Instant;
+
+    use super::{DownloadState, TaskMonitor};
+    use weiback::core::task_manager::{Task, TaskStatus, TaskType};
+    use weiback::media_downloader::DownloaderStatus;
+
+    fn task(status: TaskStatus) -> Task {
+        Task {
+            id: 1,
+            task_type: TaskType::Export,
+            description: "导出".into(),
+            status,
+            progress: 0,
+            total: 1,
+            error: None,
+        }
+    }
+
+    fn status(active: &[&str], queued: usize) -> DownloaderStatus {
+        DownloaderStatus {
+            active_downloads: active.iter().map(|s| s.to_string()).collect(),
+            queue_length: queued,
+        }
+    }
+
+    #[test]
+    fn busy_follows_task_status() {
+        let mut m = TaskMonitor::new();
+        assert!(!m.is_busy() && !m.has_pending());
+
+        m.on_task_updated(task(TaskStatus::InProgress));
+        assert!(m.is_busy() && m.has_pending());
+
+        m.on_task_updated(task(TaskStatus::Completed));
+        assert!(!m.is_busy(), "终态任务不再算忙");
+
+        m.clear_task();
+        assert!(!m.has_pending());
+    }
+
+    /// 队列里有等待项也算"未完成"，否则关窗口会把排队任务直接丢掉。
+    #[test]
+    fn queued_items_count_as_pending() {
+        let mut m = TaskMonitor::new();
+        m.on_downloader_status(status(&[], 3));
+        assert!(m.has_pending());
+    }
+
+    /// 下载条目掉出 active 即转"完成"：不再阻止关闭，但行还留着淡出。
+    #[test]
+    fn finished_download_stops_blocking_close() {
+        let mut m = TaskMonitor::new();
+        m.on_downloader_status(status(&["http://a/1.jpg"], 0));
+        assert!(m.has_pending());
+
+        m.on_downloader_status(status(&[], 0));
+        assert!(!m.has_pending(), "完成后只剩淡出行");
+        assert_eq!(m.downloads.len(), 1);
+        assert_eq!(m.downloads[0].state, DownloadState::Done);
+        assert!(m.downloads[0].completed_at.is_some());
+    }
+
+    /// 已完成资源被重新下载时，同一行翻回"下载中"而不是新增一行。
+    #[test]
+    fn redownload_reuses_row() {
+        let mut m = TaskMonitor::new();
+        m.on_downloader_status(status(&["http://a/1.jpg"], 0));
+        m.on_downloader_status(status(&[], 0));
+        m.on_downloader_status(status(&["http://a/1.jpg"], 0));
+        assert_eq!(m.downloads.len(), 1);
+        assert_eq!(m.downloads[0].state, DownloadState::Downloading);
+        assert!(m.downloads[0].completed_at.is_none());
+    }
+
+    /// 批量失败只弹第一条：3 秒节流。
+    #[test]
+    fn error_notice_is_throttled() {
+        let mut m = TaskMonitor::new();
+        assert!(m.should_notice_error(), "首条必须提示");
+        assert!(!m.should_notice_error(), "节流窗口内不重复弹");
+    }
+
+    /// 淡出只应发生在有完成行的时候，没有完成行时 tick 不应触发重绘。
+    #[test]
+    fn tick_fade_noop_without_completed_rows() {
+        let mut m = TaskMonitor::new();
+        assert!(!m.tick_fade(), "没有淡出行时不该要求重绘");
+        // 直接放一个早于淡出窗口的完成行，tick 应清掉它并请求重绘。
+        m.downloads.push(super::DownloadItem {
+            url: "http://a/2.jpg".into(),
+            state: DownloadState::Done,
+            completed_at: Some(
+                Instant::now() - super::FADE_TOTAL - std::time::Duration::from_secs(1),
+            ),
+        });
+        assert!(m.tick_fade());
+        assert!(m.downloads.is_empty());
+    }
+}

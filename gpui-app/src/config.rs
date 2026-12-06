@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use weiback::config::Config as CoreConfig;
 
-pub use crate::prefs::UiConfig;
 use crate::prefs::ThumbCacheSettings;
+pub use crate::prefs::UiConfig;
 
 /// 当前大配置文件版本号。
 ///

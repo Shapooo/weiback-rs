@@ -451,9 +451,7 @@ mod local_tests {
     use super::*;
 
     fn spec_of(url: &str, post_id: i64) -> MediaSpec {
-        MediaSpec::Picture(
-            PictureMeta::attached(url, post_id, PictureDefinition::Large).unwrap(),
-        )
+        MediaSpec::Picture(PictureMeta::attached(url, post_id, PictureDefinition::Large).unwrap())
     }
 
     #[tokio::test]

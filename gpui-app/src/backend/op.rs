@@ -17,9 +17,7 @@ use tokio::sync::oneshot;
 use tracing::warn;
 
 use weiback::config::Config;
-use weiback::core::{
-    Core, DeletePostOptions, PaginatedPostInfo, PostQuery, Task, TaskRequest,
-};
+use weiback::core::{Core, DeletePostOptions, PaginatedPostInfo, PostQuery, Task, TaskRequest};
 use weiback::error::Result as WResult;
 use weiback::media_failure::FailedMediaEntry;
 use weiback::models::User;

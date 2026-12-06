@@ -12,6 +12,7 @@ The GPUI native frontend (`gpui-app`, binary `weiback-gpui`) is the sole fronten
 
 ### Rust workspace (members: `weiback`, `tools`, `gpui-app`)
 ```bash
+cargo fmt --all                 # 提交前必跑，见下方 Conventions
 cargo build
 cargo check -p gpui-app
 cargo test -p weiback local_ # filter matches `local_tests::` in the test path; `real_tests` need a live Weibo login and are skipped
@@ -44,6 +45,12 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 - `BackendStatus` is no longer a startup-only snapshot: `Status` events update `TaskMonitor`, and the status bar reads it (a crash shows "后端异常（需重启）").
 - `ui_bridge.rs` owns the UI policy: event pump, notifications, fade ticker, initial sync. The `backend/` tree contains no `Window`/`Notification` code — enforced by `scripts/check-layers.sh`.
 - `TaskErrorType` distinguishes `DownloadMedia` / `Favorite` / `Post` / `Other`, so notifications no longer report "media download failed" for a failed unfavorite.
+
+### Conventions
+
+- **Always run `cargo fmt --all` before committing.** The repo is formatted as a whole; PRs that skip it produce whole-file diffs on the next touch.
+- Keep the layering rules green: `scripts/check-layers.sh` (see *GPUI frontend patterns → Layers*).
+- Pure logic belongs in a testable module (`state.rs` / `form.rs` / `model.rs`), not inline in `render`/`update` code.
 
 ### GPUI UI framework facts (verified, non-obvious)
 
@@ -88,7 +95,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 | `gpui-app/src/nav.rs` | Leaf module: `NavPage` + `PAGES` metadata table (nav title / heading / icon). One row per page — never re-list pages elsewhere |
 | `gpui-app/src/prefs.rs` | Leaf module: `UiConfig` (persisted `[ui]` section) + the runtime snapshot for thumb cache (`thumb()`). Single source of truth |
 | `gpui-app/src/runtime.rs` | Leaf module: the process-wide tokio runtime handle (`handle()`) used by both `backend` and `thumb_disk` |
-| `gpui-app/src/views/` | 7 pages: `online_backup`, `explorer/` (`mod.rs` + `ops.rs`), `manage`, `failures`, `user`, `settings/` (`mod.rs` + `ops.rs`), `about` (+ `common`) |
+| `gpui-app/src/views/` | 7 pages, each split as **state / actions / render**: `explorer/` (`state.rs` filters→`PostQuery`, `ops.rs` query+batch actions, `render.rs` widgets), `settings/` (`form.rs` pure validation/dirty/to-config, `ops.rs` load, `mod.rs` lifecycle + render), `failures/` (`render.rs` + pure label/age helpers, `mod.rs` state + retry/clear), plus `online_backup`, `manage`, `user`, `about` (+ `common`) |
 | `gpui-app/src/components/` | `task_monitor` (global task/downloader state + `has_pending`), `sidebar` (takes `SidebarModel` + `OnNav`, knows no page), `async_image` (image entity; refresh policy via `ImageLoadObserver`), `post_card/`, `user_selector`, `lightbox`, `image_loader`/`image_cache`, `rich_text` (callback-driven), `ui`, plus `logo`/`thumb_disk`/`user_avatar` |
 | `weiback/src/builder.rs` | `CoreBuilder::new(config).build()` returns `(Arc<Core>, DownloaderWorker)`; the media downloader is wired with the failed-media recorder |
 | `weiback/src/media_failure.rs` | Failed-media list: `MediaSpec` (download identity), JSON store, `MediaFailureRecorder` used by the downloader worker |

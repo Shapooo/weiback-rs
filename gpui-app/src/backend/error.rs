@@ -66,8 +66,19 @@ mod tests {
     #[test]
     fn display_is_self_describing() {
         assert_eq!(BackendError::Stopped.to_string(), "后端已停止");
-        assert!(BackendError::Timeout("QueryPosts").to_string().contains("QueryPosts"));
-        assert!(BackendError::Crashed("QueryPosts").to_string().contains("重启"));
-        assert_eq!(BackendError::Protocol.to_string(), "后端返回了非预期的结果类型");
+        assert!(
+            BackendError::Timeout("QueryPosts")
+                .to_string()
+                .contains("QueryPosts")
+        );
+        assert!(
+            BackendError::Crashed("QueryPosts")
+                .to_string()
+                .contains("重启")
+        );
+        assert_eq!(
+            BackendError::Protocol.to_string(),
+            "后端返回了非预期的结果类型"
+        );
     }
 }

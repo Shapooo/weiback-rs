@@ -25,12 +25,12 @@ use image::{ImageDecoder as _, ImageEncoder as _};
 use tracing::debug;
 
 use crate::backend::{BackendClient, GetPictureBlob};
-use crate::runtime::handle;
+use crate::components::async_image::AsyncImage;
 use crate::components::image_cache::{
     CachedImage, cached_full, cached_thumb, store_full, store_thumb,
 };
-use crate::components::async_image::AsyncImage;
 use crate::components::thumb_disk;
+use crate::runtime::handle;
 
 /// 图片就绪后的刷新策略（由宿主实现）。
 ///

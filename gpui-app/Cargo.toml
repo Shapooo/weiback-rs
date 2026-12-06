@@ -38,8 +38,9 @@ anyhow = { workspace = true }
 lru = "0.18"
 
 
-[build-dependencies]
-# 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe（其它平台空转）。
+# 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe。
+# 放在 windows 目标下声明，Linux/macOS 构建才不会报"未使用依赖"。
+[target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
 
 # 打包配置（cargo-packager，Tauri bundler 的独立发行版）。

@@ -32,11 +32,7 @@ pub struct SidebarModel {
 /// 导航点击回调：`(目标页, window, app)`，由组合根提供（内部转 `navigate`）。
 pub type OnNav = Rc<dyn Fn(NavPage, &mut Window, &mut App)>;
 
-pub fn render_sidebar(
-    model: SidebarModel,
-    on_nav: OnNav,
-    cx: &mut App,
-) -> impl IntoElement {
+pub fn render_sidebar(model: SidebarModel, on_nav: OnNav, cx: &mut App) -> impl IntoElement {
     let menu = SidebarMenu::new().children(PAGES.iter().map(|meta| {
         let page = meta.page;
         let on_nav = on_nav.clone();

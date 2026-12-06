@@ -157,7 +157,12 @@ pub fn spawn_fade_ticker(monitor: Entity<TaskMonitor>, cx: &mut App) {
 }
 
 /// 错误上屏（自动消失）；需常驻用 [`notify_error_sticky`]。
-pub fn notify_error(window: &mut Window, cx: &mut App, title: &str, message: impl std::fmt::Display) {
+pub fn notify_error(
+    window: &mut Window,
+    cx: &mut App,
+    title: &str,
+    message: impl std::fmt::Display,
+) {
     window.push_notification(
         Notification::new()
             .with_type(NotificationType::Error)

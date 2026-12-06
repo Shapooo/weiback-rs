@@ -480,7 +480,21 @@ impl ConfigStore {
 - `explorer::state`：筛选 → `PostQuery` 映射、页码纠正
 - `task_monitor`：InProgress→Completed/Failed、`tick_fade`、`should_notice_error` 节流
 
-**验收**：`cargo test -p gpui-app` 从 3 个用例涨到 ≥25 个；`settings/mod.rs` < 200 行。
+**验收**：`cargo test -p gpui-app` 从 3 个用例涨到 ≥25 个（实际 37）；`settings/mod.rs` 798 → 235 行（未达 200，差额是状态字段与 `new` 的装配代码，继续硬拆只会制造 `pub(super)` 噪声）。
+
+**状态：拆分与测试已完成；`ConfigStore` 未做（按用户要求先拆 View）。**
+
+落地情况：
+
+| 项 | 结果 | 备注 |
+|---|---|---|
+| 设置页 | `form.rs`（277 行：`RawForm` + `validate` + `is_dirty`，7 个测试）、`render.rs`（311）、`ops.rs`（219：加载/保存/重置/选目录）、`mod.rs` 798 → **235** | `collect_config` / `collect_thumb` 两次各自解析合成一次 `validate`，"核心合法、缩略图非法"的半保存中间态消失 |
+| 内容浏览页 | `state.rs`（87 行，3 个测试）、`render.rs`（470）、`ops.rs`（110）、`mod.rs` 953 → **537** | `to_query` 让单页与批量共用一处映射；此前两处各拼一次 |
+| 下载失败页 | `render.rs`（346 行，含 `reason_label`/`media_label`/`ago` 及其测试）、`mod.rs` 526 → **215** | 没拆 `store.rs`：状态只有 5 个字段，再拆是仪式而非收益；渲染外移已达到"改 UI 不碰动作"的目的 |
+| 测试 | 3 → **37** | 新增：`model` 6（时间归一/见名/截断/删除文案/附图 id/角标）、`rich_text::tokenize` 7、`settings::form` 7、`explorer::state` 3、`task_monitor` 6、`backend` 之前 4 |
+| 清单卫生 | `clippy --all-targets -- -D warnings` 现在**零告警** | 删掉未用的 workspace 依赖 `log`/`serde-aux`；`winresource` 改到 `cfg(windows)` 下声明 |
+
+仍未做（留给 P4b）：`ConfigStore`（一次写盘、先落盘生效、跨组件不再 24 处 `read_global` 各取一份）。它牵动设置保存路径与 actor 的 `SaveConfig`，值得单独一轮。
 
 ### P5 防腐层（改动量：中，可选）
 

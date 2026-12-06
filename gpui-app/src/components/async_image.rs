@@ -20,8 +20,8 @@ use gpui_kit::{AppContext as _, *};
 use crate::backend::BackendClient;
 use crate::components::image_cache::CachedImage;
 use crate::components::image_loader::{
-    ImageLoadObserver, THUMB_EDGE_AVATAR, THUMB_EDGE_CONTENT, fetch_bytes, finish_full, finish_thumb,
-    load_thumb, lookup_full, lookup_thumb, subscribe_full, subscribe_thumb,
+    ImageLoadObserver, THUMB_EDGE_AVATAR, THUMB_EDGE_CONTENT, fetch_bytes, finish_full,
+    finish_thumb, load_thumb, lookup_full, lookup_thumb, subscribe_full, subscribe_thumb,
 };
 use crate::components::rich_text::EMOJI_PX;
 
@@ -94,13 +94,7 @@ impl AsyncImage {
         owner: Rc<dyn ImageLoadObserver>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(
-            blob_id,
-            THUMB_PX,
-            Some(THUMB_EDGE_CONTENT),
-            Some(owner),
-            cx,
-        )
+        Self::new(blob_id, THUMB_PX, Some(THUMB_EDGE_CONTENT), Some(owner), cx)
     }
 
     /// 表情加载：本就 KB 级，免 downscale 直接透传。

@@ -42,10 +42,10 @@ use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 use weiback::models::UrlStruct;
 
 use crate::backend::BackendClient;
-use crate::ui_bridge::{notify_error, notify_success};
 use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
+use crate::ui_bridge::{notify_error, notify_success};
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;

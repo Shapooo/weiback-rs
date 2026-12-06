@@ -33,6 +33,7 @@ const EMOJI_BASELINE_PX: f32 = 14.0;
 /// 卡片预览最大行数（对标 Tauri 版 `maxLines={3}`）。
 const PREVIEW_MAX_LINES: usize = 3;
 
+#[derive(Debug, PartialEq, Eq)]
 pub enum Segment {
     Text(String),
     Link {
@@ -336,4 +337,114 @@ pub fn render_full(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement 
         src.inline_map,
     ));
     render_text_view(id, markdown, src.emoji_image, src.on_inline_pic, None)
+}
+
+#[cfg(test)]
+mod tests {
+    // 精确导入：`use super::*` 会把 gpui 的 `test` 宏带进来，覆盖 `#[test]`。
+    use std::collections::HashMap;
+
+    use super::{Segment, to_markdown, tokenize};
+
+    fn texts(segs: &[Segment]) -> Vec<&str> {
+        segs.iter()
+            .filter_map(|s| match s {
+                Segment::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn plain(text: &str) -> Vec<Segment> {
+        tokenize(text, &HashMap::new(), None, &HashMap::new())
+    }
+
+    #[test]
+    fn plain_text_stays_one_segment() {
+        let segs = plain("今天天气不错");
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0], Segment::Text("今天天气不错".into()));
+    }
+
+    #[test]
+    fn mention_is_split_out() {
+        let segs = plain("你好@张三 再见");
+        assert!(segs.contains(&Segment::At {
+            name: "张三".into()
+        }));
+        assert!(texts(&segs).contains(&"你好"));
+        assert!(texts(&segs).contains(&" 再见"));
+    }
+
+    /// 邮箱里的 `@` 不是 @人：分词必须依赖邮箱预先扫描的结果。
+    #[test]
+    fn email_at_is_not_a_mention() {
+        let segs = plain("联系 a@b.com 谢谢");
+        assert!(
+            !segs.iter().any(|s| matches!(s, Segment::At { .. })),
+            "邮箱中的 @ 不应被识别为 @人：{segs:?}"
+        );
+    }
+
+    #[test]
+    fn topic_is_recognized() {
+        let segs = plain("看 #今天也很棒# 吧");
+        assert!(segs.contains(&Segment::Topic("#今天也很棒#".into())));
+    }
+
+    /// 命中的 URL 若在内嵌图表里，转成可点开的图片而不是外链。
+    #[test]
+    fn url_in_inline_map_becomes_picture() {
+        let url = "https://wx1.sinaimg.cn/a.jpg";
+        let inline_map = HashMap::from([(url.to_string(), "pic-1".to_string())]);
+        let segs = tokenize(&format!("图 {url} 完"), &HashMap::new(), None, &inline_map);
+        assert!(segs.contains(&Segment::InlinePic {
+            pic_id: "pic-1".into()
+        }));
+    }
+
+    /// 未登记的内嵌图仍是普通外链（不能让未知 URL 变成空白）。
+    #[test]
+    fn unknown_url_stays_link() {
+        let url = "https://example.com/hello";
+        let segs = plain(url);
+        assert!(matches!(
+            segs.as_slice(),
+            [Segment::Link { url: got, .. }] if got == url
+        ));
+    }
+
+    /// 已知表情转成 Emoji；未知的方括号文本原样保留。
+    #[test]
+    fn emoji_known_and_unknown() {
+        let map = HashMap::from([("[doge]".to_string(), "img-doge".to_string())]);
+        let known = tokenize("好[doge]", &map, None, &HashMap::new());
+        assert!(known.contains(&Segment::Emoji {
+            image_id: "img-doge".into(),
+            text: "[doge]".into(),
+        }));
+
+        let unknown = tokenize("好[unknown]", &map, None, &HashMap::new());
+        assert!(!unknown.iter().any(|s| matches!(s, Segment::Emoji { .. })));
+        assert!(texts(&unknown).iter().any(|t| t.contains("[unknown]")));
+    }
+
+    /// Markdown 渲染：标点要转义（否则 `#` / `*` 会被当成语法），
+    /// 表情走自定义图片语法交给插件认领。
+    #[test]
+    fn markdown_escapes_and_formats() {
+        let md = to_markdown(&[
+            Segment::Text("a*b".into()),
+            Segment::Emoji {
+                image_id: "img".into(),
+                text: "[doge]".into(),
+            },
+        ]);
+        assert!(md.starts_with(r"a\*b"), "标点必须转义：{md}");
+        // alt 文本同样要转义，否则 `]` 会提前结束图片语法。
+        assert!(
+            md.contains(r"![\[doge\]](<emoji:img>)"),
+            "表情语法不对：{md}"
+        );
+    }
 }

@@ -99,7 +99,11 @@ impl UserView {
         self.set_busy(true, cx);
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.call(GetSmsCode { phone: phone.clone() }).await;
+            let result = client
+                .call(GetSmsCode {
+                    phone: phone.clone(),
+                })
+                .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
                     Ok(()) => {

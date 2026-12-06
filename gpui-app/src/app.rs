@@ -52,10 +52,10 @@ impl WeibackApp {
         let monitor = cx.new(|_| TaskMonitor::new());
         let weak = cx.entity().downgrade();
         let on_nav: OnNav = Rc::new(move |page, _window, cx| {
-                if let Some(this) = weak.upgrade() {
-                    this.update(cx, |app, cx| app.navigate(page, cx));
-                }
-            });
+            if let Some(this) = weak.upgrade() {
+                this.update(cx, |app, cx| app.navigate(page, cx));
+            }
+        });
         Self {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,

@@ -169,9 +169,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         // Using task_id 0 as this is not a user-initiated task with progress tracking.
         let spec = MediaSpec::from_picture(&PictureMeta::avatar(avatar_url.as_str(), user_id)?);
-        self.downloader
-            .download_media(ctx, spec, callback)
-            .await?;
+        self.downloader.download_media(ctx, spec, callback).await?;
 
         Ok(())
     }
@@ -715,10 +713,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 Err(e) => {
                     error!("Failed to check missing images for post {}: {}", id, e);
                     ctx.task_manager.report_task_error(TaskError {
-                        error_type: TaskErrorType::Post(format!(
-                            "check images for post {}",
-                            id
-                        )),
+                        error_type: TaskErrorType::Post(format!("check images for post {}", id)),
                         message: e.to_string(),
                     })?;
                     info!("Scanned post {} ({}/{})", id, i + 1, total);
@@ -733,10 +728,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                     Ok(post) => {
                         if let Err(e) = self.processer.process(ctx.clone(), vec![post]).await {
                             ctx.task_manager.report_task_error(TaskError {
-                                error_type: TaskErrorType::Post(format!(
-                                    "rebackup post {}",
-                                    id
-                                )),
+                                error_type: TaskErrorType::Post(format!("rebackup post {}", id)),
                                 message: e.to_string(),
                             })?;
                         }
