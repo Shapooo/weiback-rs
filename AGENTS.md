@@ -45,6 +45,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 - `BackendStatus` is no longer a startup-only snapshot: `Status` events update `TaskMonitor`, and the status bar reads it (a crash shows "后端异常（需重启）").
 - `ui_bridge.rs` owns the UI policy: event pump, notifications, fade ticker, initial sync. The `backend/` tree contains no `Window`/`Notification` code — enforced by `scripts/check-layers.sh`.
 - `TaskErrorType` distinguishes `DownloadMedia` / `Favorite` / `Post` / `Other`, so notifications no longer report "media download failed" for a failed unfavorite.
+- **Config writes** go through `SaveConfig { core, thumb }` — core config and the `[ui]` thumb-cache triple are persisted in **one** store write ("persist first, then apply"; a failed write leaves disk, memory and `Core` untouched). `SetDarkMode` is a separate one-field update.
 
 ### Conventions
 
@@ -90,7 +91,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 | `gpui-app/src/backend/` | Bridge: `op.rs` (command objects), `client.rs` (`call`), `actor.rs` (queue/timeout/panic supervision), `event.rs` |
 | `gpui-app/src/ui_bridge.rs` | UI policy for backend events: pump, notifications, fade ticker, initial task sync |
 | `gpui-app/src/close_guard.rs` | Close intercept: `CloseGuard` global + confirm dialog; wired to `on_window_should_close` / `Quit` / `on_window_closed` in `main.rs` |
-| `gpui-app/src/config.rs` | `AppConfig` file IO (`core` + `ui` sections); runtime writes go through the actor (`SetConfig`/`SetDarkMode`), never directly from UI code |
+| `gpui-app/src/config.rs` | `AppConfig` (`core` + `ui` sections) + lossy migrations. `config::store` (`ConfigStore`) owns the single runtime copy: `update()` clones → atomic write (tmp+rename) → swap only on success |
 | `gpui-app/src/app.rs` | `WeibackApp` root entity (composition root): page dispatch + sidebar state + `on_nav` callback |
 | `gpui-app/src/nav.rs` | Leaf module: `NavPage` + `PAGES` metadata table (nav title / heading / icon). One row per page — never re-list pages elsewhere |
 | `gpui-app/src/prefs.rs` | Leaf module: `UiConfig` (persisted `[ui]` section) + the runtime snapshot for thumb cache (`thumb()`). Single source of truth |
@@ -108,7 +109,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 - **Selects**: kit `Select` (`SelectState::new(vec, Some(IndexPath::default().row(i)))` + `subscribe_in` on `SelectEvent::Confirm`); borderless in-input variant via `.appearance(false)` as `Input::prefix` (see form story).
 - **API layer**: `BackendClient` methods only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
 - **Close intercept**: `TaskMonitor::has_pending` (in-progress task or active/queued downloads) drives `close_guard.rs`; no file saving on exit is needed — config/session/DB are all write-through (`SetConfig`/`SetDarkMode` persist via the actor, session on login, SQLite per batch).
-- **Config**: `AppConfig { version, core, ui }` file IO lives only in `config.rs`; the `[ui]` shape and its runtime snapshot live in `prefs.rs`. UI code never writes files directly.
+- **Config**: `AppConfig { version, core, ui }` file IO lives only in `config.rs`; the runtime copy is `config::store::ConfigStore` (single writer, atomic persist, swap-on-success). The `[ui]` shape + its runtime snapshot live in `prefs.rs`. UI code never writes files directly.
 - **Layers**: enforced by `scripts/check-layers.sh` — `components` must not import `crate::app`, `prefs`/`nav`/`runtime` are leaves, `image_loader`/`rich_text` must not know `post_card`. Run it before committing UI changes.
 - **Failed media page**: `views/failures.rs` reads the list through `BackendClient` (`list_failed_media` / `retry_failed_media` / `clear_failed_media`), reloads when `TaskMonitor` goes busy → idle, and drives the sidebar badge via `FailuresView::count()`.
 

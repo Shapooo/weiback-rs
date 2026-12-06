@@ -95,6 +95,9 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
         cx,
     );
 
+    // 运行时唯一副本：此后所有读写都走它（写 = 落盘成功才换入内存）。
+    app_config::store::init(app_cfg.clone(), app_config::resolve_path());
+
     // 缩略图缓存的运行时快照：`prefs` 是唯一真相，设置页也从这里读。
     prefs::apply_ui(&app_cfg.ui);
 

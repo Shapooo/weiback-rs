@@ -4,7 +4,7 @@
 //! `weiback::config::Config`（纯数据结构，文件 IO 全在这里），`ui` 是前端
 //! 自己的配置项（形状定义在叶子模块 [`crate::prefs`]）。
 //! 后端 `Core` 在启动时由 [`load_or_create`] 的结果注入，
-//! 运行时变更经 `SaveConfig` / `SetDarkMode` / `SetThumbCache` 操作由 actor 串行写盘，
+//! 运行时变更经 `SaveConfig` / `SetDarkMode` 操作由 actor 串行写盘（写入口是 `store`），
 //! UI 线程不直接写文件，避免读写竞态。
 use std::{
     fs,
@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 use weiback::config::Config as CoreConfig;
 
-use crate::prefs::ThumbCacheSettings;
 pub use crate::prefs::UiConfig;
+
+pub(crate) mod store;
 
 /// 当前大配置文件版本号。
 ///
@@ -76,6 +77,14 @@ fn default_path() -> PathBuf {
     dirs::config_local_dir()
         .unwrap_or_default()
         .join("weiback/config.toml")
+}
+
+/// 实际使用的落盘路径：沿用已存在的文件，否则新建到默认位置。
+///
+/// 启动时由 `init_backend` 交给 [`store::ConfigStore`]；此后所有写都落在这一个文件上，
+/// 不再每条命令各自 `find_config_file()` 重新判断（那正是"两份真相"的来源之一）。
+pub fn resolve_path() -> PathBuf {
+    find_config_file().unwrap_or_else(default_path)
 }
 
 fn save_to(app: &AppConfig, path: &Path) -> anyhow::Result<()> {
@@ -177,29 +186,6 @@ pub fn load_or_create() -> anyhow::Result<AppConfig> {
         return Ok(app);
     }
     load()
-}
-
-/// 仅替换文件中的 `core` 节（`ui` 节原样保留），供 actor 线程调用。
-pub fn update_core_on_disk(core: &CoreConfig) -> anyhow::Result<()> {
-    let mut app = load()?;
-    app.core = core.clone();
-    save(&app)
-}
-
-/// 仅替换 `ui.dark_mode`，供 actor 线程调用。
-pub fn update_dark_mode_on_disk(dark: bool) -> anyhow::Result<()> {
-    let mut app = load()?;
-    app.ui.dark_mode = dark;
-    save(&app)
-}
-
-/// 仅替换 `ui` 节的缩略图缓存三项，供 actor 线程调用（`SetThumbCache`）。
-pub fn update_thumb_cache_on_disk(settings: &ThumbCacheSettings) -> anyhow::Result<()> {
-    let mut app = load()?;
-    app.ui.thumb_cache_enabled = settings.enabled;
-    app.ui.thumb_cache_dir = settings.dir.clone();
-    app.ui.thumb_cache_max_mb = settings.max_mb;
-    save(&app)
 }
 
 #[cfg(test)]

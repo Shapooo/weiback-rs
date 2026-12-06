@@ -313,7 +313,9 @@ impl BackendOp for GetConfig {
 }
 
 pub struct SaveConfig {
-    pub config: Config,
+    pub core: Config,
+    /// 缩略图三项同属 `[ui]` 节：与核心配置一次写入，不再分两条命令读改写两轮。
+    pub thumb: crate::prefs::ThumbCacheSettings,
 }
 
 #[async_trait]
@@ -323,17 +325,38 @@ impl BackendOp for SaveConfig {
         "SaveConfig"
     }
     async fn execute(self, core: &Core) -> WResult<()> {
+        let SaveConfig {
+            core: new_core,
+            thumb,
+        } = self;
+
         // 路径类变更不重开数据库/会话：记 warn 提示重启，其余下个任务即生效。
         let old = core.config_snapshot()?;
-        if old.data_dir != self.config.data_dir {
+        if old.data_dir != new_core.data_dir {
             warn!("data_dir changed, restart the app to take effect");
         }
-        if old.db_name != self.config.db_name {
+        if old.db_name != new_core.db_name {
             warn!("db_name changed, restart the app to take effect");
         }
-        core.apply_config(self.config.clone())?;
-        crate::config::update_core_on_disk(&self.config)
-            .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))
+
+        // 1) 落盘：失败则磁盘、内存、Core 三者都没动，不需要回滚。
+        let persist_core = new_core.clone();
+        let persist_thumb = thumb.clone();
+        crate::config::store::get()
+            .update(move |app| {
+                app.core = persist_core;
+                app.ui.thumb_cache_enabled = persist_thumb.enabled;
+                app.ui.thumb_cache_dir = persist_thumb.dir;
+                app.ui.thumb_cache_max_mb = persist_thumb.max_mb;
+            })
+            .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))?;
+
+        // 2) 再生效（`apply_config` 只会在锁中毒时失败，此时应用已不可用）。
+        core.apply_config(new_core)?;
+
+        // 3) 运行时快照与磁盘同步：设置页与磁盘 IO 永远读同一份。
+        crate::prefs::apply_settings(thumb);
+        Ok(())
     }
 }
 
@@ -348,27 +371,10 @@ impl BackendOp for SetDarkMode {
         "SetDarkMode"
     }
     async fn execute(self, _core: &Core) -> WResult<()> {
-        crate::config::update_dark_mode_on_disk(self.dark)
+        crate::config::store::get()
+            .update(|app| app.ui.dark_mode = self.dark)
             .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))
-    }
-}
-
-pub struct SetThumbCache {
-    pub settings: crate::prefs::ThumbCacheSettings,
-}
-
-#[async_trait]
-impl BackendOp for SetThumbCache {
-    type Output = ();
-    fn name(&self) -> &'static str {
-        "SetThumbCache"
-    }
-    async fn execute(self, _core: &Core) -> WResult<()> {
-        crate::config::update_thumb_cache_on_disk(&self.settings)
-            .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))?;
-        // 落盘成功后立刻刷新运行时快照：设置页与实际 IO 永远读同一份。
-        crate::prefs::apply_settings(self.settings);
-        Ok(())
+            .map(|_| ())
     }
 }
 

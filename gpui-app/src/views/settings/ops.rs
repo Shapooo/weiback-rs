@@ -11,7 +11,7 @@ use weiback::config::Config;
 
 use super::form::quality_to_idx;
 use super::{PathField, SettingsView};
-use crate::backend::{BackendClient, GetConfig, SaveConfig, SetThumbCache};
+use crate::backend::{BackendClient, GetConfig, SaveConfig};
 use crate::ui_bridge::{notify_error, notify_info, notify_success};
 
 /// 经 Actor 加载配置并填充表单（打开页面 / 重试时调用）。
@@ -129,20 +129,13 @@ impl SettingsView {
         cx.notify();
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = match client
+            let result = client
                 .call(SaveConfig {
-                    config: cfg.clone(),
+                    core: cfg.clone(),
+                    thumb: thumb.clone(),
                 })
                 .await
-            {
-                Ok(()) => client
-                    .call(SetThumbCache {
-                        settings: thumb.clone(),
-                    })
-                    .await
-                    .map(|()| (cfg, thumb)),
-                Err(e) => Err(e),
-            };
+                .map(|()| (cfg, thumb));
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
                     Ok((cfg, thumb)) => {

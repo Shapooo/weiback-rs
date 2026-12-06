@@ -32,5 +32,5 @@ pub use op::BackendOp;
 pub use op::{
     ClearFailedMedia, DeletePost, GetConfig, GetCurrentTask, GetPictureBlob, GetSmsCode,
     ListFailedMedia, Login, LoginState, QueryPosts, RebackupPost, SaveConfig, SearchUsers,
-    SetDarkMode, SetThumbCache, StartTask,
+    SetDarkMode, StartTask,
 };

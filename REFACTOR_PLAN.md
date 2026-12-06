@@ -449,7 +449,7 @@ pub async fn mark_post_unfavorited(tx: &mut SqliteConnection, id: i64) -> Result
 
 ```rust
 // config/store.rs —— 进程级单例，唯一写入口
-pub struct ConfigStore { inner: Arc<RwLock<AppConfig>>, path: PathBuf }
+pub struct ConfigStore { inner: RwLock<Arc<AppConfig>>, path: PathBuf }
 impl ConfigStore {
     pub fn snapshot(&self) -> Arc<AppConfig>;
     /// 改内存副本 -> 原子落盘（tmp+rename）-> 成功才换入。失败时旧值不变。
@@ -482,7 +482,7 @@ impl ConfigStore {
 
 **验收**：`cargo test -p gpui-app` 从 3 个用例涨到 ≥25 个（实际 37）；`settings/mod.rs` 798 → 235 行（未达 200，差额是状态字段与 `new` 的装配代码，继续硬拆只会制造 `pub(super)` 噪声）。
 
-**状态：拆分与测试已完成；`ConfigStore` 未做（按用户要求先拆 View）。**
+**状态：拆分与测试已完成；`ConfigStore` 拆成 P4b 单独完成（见本节末尾）。**
 
 落地情况：
 
@@ -494,7 +494,13 @@ impl ConfigStore {
 | 测试 | 3 → **37** | 新增：`model` 6（时间归一/见名/截断/删除文案/附图 id/角标）、`rich_text::tokenize` 7、`settings::form` 7、`explorer::state` 3、`task_monitor` 6、`backend` 之前 4 |
 | 清单卫生 | `clippy --all-targets -- -D warnings` 现在**零告警** | 删掉未用的 workspace 依赖 `log`/`serde-aux`；`winresource` 改到 `cfg(windows)` 下声明 |
 
-仍未做（留给 P4b）：`ConfigStore`（一次写盘、先落盘生效、跨组件不再 24 处 `read_global` 各取一份）。它牵动设置保存路径与 actor 的 `SaveConfig`，值得单独一轮。
+### P4b `ConfigStore`（已单独完成）
+
+- `config::store::ConfigStore`：进程内唯一副本（`RwLock<Arc<AppConfig>>`），`update()` = 克隆 → 原子落盘（tmp + rename）→ 成功才换入。启动时由 `init_backend` 初始化，路径由 `config::resolve_path()` 固定一次。
+- `SaveConfig { core, thumb }`：核心配置与 `[ui]` 缩略图三项**一次写盘**；顺序改为"先落盘、再生效"（`apply_config` 只在锁中毒时失败，所以不需要回滚）。设置页从两条命令降为一条，"核心已存、缩略图没存"的中间态消失。
+- `SetThumbCache` 操作删除；`SetDarkMode` 变成 `store.update(|app| app.ui.dark_mode = ..)` 的单字段更新。
+- 测试：`config::store` 3 个（落盘并换入、写失败保持内存不变、两次更新叠加）。
+- 未做：把 24 处 `read_global::<BackendClient>` 改成构造注入。那是"依赖可见性"的独立议题，牵动每个 View/组件的构造签名，收益与风险都比本轮大；`ConfigStore` 已经把"配置读"这一类全局读取消掉了。
 
 ### P5 防腐层（改动量：中，可选）
 
