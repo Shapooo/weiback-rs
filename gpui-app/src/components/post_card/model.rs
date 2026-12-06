@@ -1,10 +1,9 @@
-//! 卡片展示模型：纯逻辑（`PostInfo` → 展示用数据），无 gpui 依赖。
+//! 卡片展示模型：纯逻辑（展示数据 → 算尺寸/角标/文案），无 gpui 依赖。
 //!
-//! 目标：渲染层只做组装，所有“算什么、显什么”的判定收敛在这里，可单测。
+//! DTO → 展示数据的转换在 `crate::acl`（防腐层）；这里只保留与 DTO 无关的
+//! 展示判定，可单测。
 
-use chrono::{DateTime, FixedOffset, Local};
 use weiback::core::task::AttachedImage;
-use weiback::models::Post;
 
 /// 卡片宽度上下限（瀑布流列内全宽，列宽由等分决定，卡片只守上下限）。
 /// 列数公式见 explorer 的 `column_count`，与这里的 MIN/GAP 配对。
@@ -31,38 +30,6 @@ pub(crate) fn attached_id(image: &AttachedImage) -> &str {
         | AttachedImage::VideoCover { id, .. }
         | AttachedImage::ArticleCover { id, .. }
         | AttachedImage::Normal { id } => id,
-    }
-}
-
-/// 短时间展示：本地时区 `YYYY-MM-DD HH:MM`（对标 Tauri 版 `toLocaleString`）。
-///
-/// 只收时间戳而不是整条 `Post`：展示逻辑不该依赖微博 DTO 的全部字段。
-fn short_time(created_at: DateTime<FixedOffset>) -> String {
-    created_at
-        .with_timezone(&Local)
-        .format("%Y-%m-%d %H:%M")
-        .to_string()
-}
-
-/// 用户名展示（无用户时回退）。
-pub(crate) fn display_name(screen_name: Option<&str>) -> String {
-    screen_name
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| "未知用户".to_string())
-}
-
-/// 卡片头部展示数据（用户名 + 时间 + 原文 id；头像 entity 建卡时已建好，不在这里）。
-pub(crate) struct HeaderModel {
-    pub name: String,
-    pub time: String,
-    pub idstr: String,
-}
-
-pub(crate) fn header_of(post: &Post) -> HeaderModel {
-    HeaderModel {
-        name: display_name(post.user.as_ref().map(|u| u.screen_name.as_str())),
-        time: short_time(post.created_at),
-        idstr: post.idstr.clone(),
     }
 }
 
@@ -105,33 +72,7 @@ pub(crate) fn delete_confirm_text(is_retweet: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, TimeZone};
     use weiback::core::task::AttachedImage;
-
-    fn at(offset_hours: i32, y: i32, mo: u32, d: u32, h: u32, mi: u32) -> DateTime<FixedOffset> {
-        FixedOffset::east_opt(offset_hours * 3600)
-            .unwrap()
-            .with_ymd_and_hms(y, mo, d, h, mi, 0)
-            .unwrap()
-    }
-
-    /// 同一时刻的不同时区表示，展示文本必须一致（恒转本地时区）。
-    /// 这样测就不依赖跑测试机器的时区设置。
-    #[test]
-    fn short_time_normalizes_offsets() {
-        let cst = at(8, 2026, 12, 6, 9, 5);
-        let utc = cst.with_timezone(&FixedOffset::east_opt(0).unwrap());
-        let shown = short_time(cst);
-        assert_eq!(shown, short_time(utc));
-        assert_eq!(shown.len(), "2026-12-06 09:05".len());
-        assert!(shown.contains('-') && shown.contains(':'));
-    }
-
-    #[test]
-    fn display_name_falls_back() {
-        assert_eq!(display_name(Some("张三")), "张三");
-        assert_eq!(display_name(None), "未知用户");
-    }
 
     /// 收起态只截断到上限，展开态全显，不会因为上限而丢图。
     #[test]

@@ -38,9 +38,9 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 use tracing::{error, info};
-use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
-use weiback::models::UrlStruct;
+use weiback::core::task::{AttachedImage, DeletePostOptions};
 
+use crate::acl::{CardData, LinkInfo};
 use crate::backend::BackendClient;
 use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
@@ -63,7 +63,8 @@ pub struct CardCallbacks {
 
 /// 一张帖子卡片（展示 + 单卡操作，图片与表情为子 Entity）。
 pub struct PostCardView {
-    info: PostInfo,
+    /// 展示数据（由 `crate::acl` 从 API DTO 摊平而来，渲染不再穿透 `Post`）。
+    data: CardData,
     avatar: Entity<UserAvatar>,
     images: Vec<(AttachedImage, Entity<AsyncImage>)>,
     /// 表情 `image_id → Entity`（`emoji_map` 去重后建，渲染时查）。
@@ -114,7 +115,7 @@ impl ImageLoadObserver for CardObserver {
 
 impl PostCardView {
     pub fn new(
-        info: PostInfo,
+        data: CardData,
         max_images: usize,
         cx: &mut Context<Self>,
         on_deleted: Option<OnDeleted>,
@@ -122,19 +123,16 @@ impl PostCardView {
         // 子图完成后经中枢回填，由本卡合并成一次尾缘刷新：把"刷新策略"交给子图，
         // 而不是把自己（`Entity<PostCardView>`）泄露给图片中枢。
         let owner: Rc<dyn ImageLoadObserver> = Rc::new(CardObserver(cx.entity().downgrade()));
-        let post_user = info.post.user.as_ref();
         let avatar = cx.new(|cx| {
             UserAvatar::new(
-                post_user.map(|u| u.id),
-                post_user
-                    .map(|u| u.screen_name.clone())
-                    .unwrap_or_else(|| "未知用户".to_string()),
-                info.avatar_id.clone(),
+                data.author_id,
+                data.author.clone(),
+                data.avatar_id.clone(),
                 cx,
             )
         });
-        let images = info
-            .standalone_pics
+        let images = data
+            .images
             .iter()
             .map(|image| {
                 let id = attached_id(image).to_string();
@@ -142,7 +140,7 @@ impl PostCardView {
                 (image.clone(), entity)
             })
             .collect();
-        let mut emoji_ids: Vec<&String> = info.emoji_map.values().collect();
+        let mut emoji_ids: Vec<&String> = data.emoji_map.values().collect();
         emoji_ids.sort();
         emoji_ids.dedup();
         let emojis = emoji_ids
@@ -154,7 +152,7 @@ impl PostCardView {
             })
             .collect();
         Self {
-            info,
+            data,
             avatar,
             images,
             emojis,
@@ -191,13 +189,13 @@ impl PostCardView {
     /// 按规格建卡：宫格（截断 + N 图）与预览（全文 + 全图）共用一条装配路径，
     /// 调用方只给回调组，不再手写 `new + set_*` 散装。
     pub fn assembled(
-        info: PostInfo,
+        data: CardData,
         max_images: usize,
         expanded: bool,
         callbacks: CardCallbacks,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut card = Self::new(info, max_images, cx, callbacks.on_deleted);
+        let mut card = Self::new(data, max_images, cx, callbacks.on_deleted);
         if let Some(cb) = callbacks.on_image {
             card.set_on_image(cb);
         }
@@ -208,9 +206,9 @@ impl PostCardView {
         card
     }
 
-    /// 卡片正文（读 `info` 克隆，预览弹窗创建展开卡时用）。
-    pub(crate) fn post_info(&self) -> PostInfo {
-        self.info.clone()
+    /// 卡片展示数据的克隆（预览弹窗创建展开卡时用）。
+    pub(crate) fn card_data(&self) -> CardData {
+        self.data.clone()
     }
 
     /// 表情 `image_id` → 图片 Entity（富文本表情插件渲染时查）。
@@ -233,7 +231,7 @@ impl PostCardView {
 
     /// 重备份按钮编排：单帖入队 + 通知。闭包里只调它（经 [`isolated`] 包装）。
     fn rebackup(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
-        let id = view.read(cx).info.post.id;
+        let id = view.read(cx).data.id;
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         cx.spawn(async move |cx| {
             let result = actions::rebackup_post(&client, id).await;
@@ -256,7 +254,7 @@ impl PostCardView {
     /// 删除确认（浅层/深层）编排。闭包里只调它（经 [`isolated`] 包装）。
     fn delete_post(&mut self, deep: bool, wh: gpui_kit::AnyWindowHandle, cx: &mut Context<Self>) {
         let DeletePostOptions { id, deep } = DeletePostOptions {
-            id: self.info.post.id,
+            id: self.data.id,
             deep,
         };
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
@@ -285,11 +283,11 @@ impl PostCardView {
         .detach();
     }
 
-    /// 组装正文渲染输入（主帖 / 被转帖共用；正文与 url_struct 按来源传入）。
+    /// 组装正文渲染输入（主帖 / 被转帖共用；正文与链接表按来源传入）。
     fn text_source<'a>(
         &'a self,
         text: &'a str,
-        url_struct: Option<&'a UrlStruct>,
+        links: &'a [LinkInfo],
         view: &Entity<Self>,
     ) -> rich_text::TextSource<'a> {
         // 富文本只认回调：这里把"本卡的表情子图"和"本卡的灯箱"包成两个闭包，
@@ -298,9 +296,9 @@ impl PostCardView {
         let pic_card = view.clone();
         rich_text::TextSource {
             text,
-            emoji_map: &self.info.emoji_map,
-            url_struct,
-            inline_map: &self.info.inline_map,
+            emoji_map: &self.data.emoji_map,
+            links,
+            inline_map: &self.data.inline_map,
             emoji_image: Arc::new(move |image_id, cx: &App| {
                 emoji_card
                     .read(cx)
@@ -321,7 +319,6 @@ impl PostCardView {
     }
 
     fn render_header(&self, _cx: &mut Context<Self>) -> AnyElement {
-        let header = model::header_of(&self.info.post);
         h_flex()
             .gap_2()
             .items_center()
@@ -332,16 +329,22 @@ impl PostCardView {
             .child(
                 v_flex()
                     .min_w_0()
-                    .child(div().text_sm().font_bold().truncate().child(header.name))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_bold()
+                            .truncate()
+                            .child(self.data.author.clone()),
+                    )
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().text_xs().child(header.time))
+                            .child(div().text_xs().child(self.data.time_text.clone()))
                             .child(
                                 div()
                                     .text_xs()
                                     .truncate()
-                                    .child(format!("id: {}", header.idstr)),
+                                    .child(format!("id: {}", self.data.idstr)),
                             ),
                     ),
             )
@@ -353,12 +356,12 @@ impl PostCardView {
     fn render_actions(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let wh = window.window_handle();
-        let post = &self.info.post;
+        let data = &self.data;
         let mut row = h_flex().gap_1().items_center().flex_shrink_0();
-        if !post.idstr.is_empty() {
+        if !data.idstr.is_empty() {
             let v = view.clone();
             row = row.child(
-                Button::new(("rebackup-post", post.id as u64))
+                Button::new(("rebackup-post", data.id as u64))
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw).small())
                     .on_click(isolated(move |_, _, cx: &mut App| {
@@ -366,12 +369,12 @@ impl PostCardView {
                     })),
             );
         }
-        if let Some(uid) = post.user.as_ref().map(|u| u.id)
-            && !post.idstr.is_empty()
+        if let Some(uid) = data.author_id
+            && !data.idstr.is_empty()
         {
-            let idstr = post.idstr.clone();
+            let idstr = data.idstr.clone();
             row = row.child(
-                Button::new(("open-post", post.id as u64))
+                Button::new(("open-post", data.id as u64))
                     .ghost()
                     .icon(Icon::new(IconName::ExternalLink).small())
                     .on_click(isolated(move |_, _, cx: &mut App| {
@@ -379,10 +382,10 @@ impl PostCardView {
                     })),
             );
         }
-        if !post.idstr.is_empty() {
+        if !data.idstr.is_empty() {
             let v = view.clone();
             row = row.child(
-                Button::new(("delete-post", post.id as u64))
+                Button::new(("delete-post", data.id as u64))
                     .ghost()
                     .icon(Icon::new(IconName::Trash).small())
                     .on_click(isolated(move |_, _, cx: &mut App| {
@@ -401,8 +404,8 @@ impl PostCardView {
     fn render_delete_confirm(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let wh = window.window_handle();
-        let id = self.info.post.id;
-        let is_retweet = self.info.post.retweeted_status.is_some();
+        let id = self.data.id;
+        let is_retweet = self.data.is_retweet();
         let cancel_view = view.clone();
         let shallow_view = view.clone();
         let deep_view = view.clone();
@@ -565,12 +568,8 @@ impl Render for PostCardView {
         }
         // 展开模式（预览弹窗）显示全文，否则缩略（3 行裁）。
         let view = cx.entity();
-        let post_id = self.info.post.id as u64;
-        let main = self.text_source(
-            &self.info.post.text,
-            self.info.post.url_struct.as_ref(),
-            &view,
-        );
+        let post_id = self.data.id as u64;
+        let main = self.text_source(&self.data.text, &self.data.links, &view);
         let text_el = if self.expanded {
             rich_text::render_full(("post-full", post_id), main)
         } else {
@@ -586,10 +585,10 @@ impl Render for PostCardView {
                 .max_w(px(CARD_MAX_WIDTH_PX));
         }
         card = card.child(body);
-        if let Some(retweeted) = &self.info.post.retweeted_status {
-            let name = model::display_name(retweeted.user.as_ref().map(|u| u.screen_name.as_str()));
+        if let Some(retweeted) = &self.data.retweeted {
+            let name = retweeted.author.clone();
             let rt_id = retweeted.id as u64;
-            let rt = self.text_source(&retweeted.text, retweeted.url_struct.as_ref(), &view);
+            let rt = self.text_source(&retweeted.text, &retweeted.links, &view);
             let rt_el = if self.expanded {
                 rich_text::render_full(("post-rt-full", rt_id), rt)
             } else {

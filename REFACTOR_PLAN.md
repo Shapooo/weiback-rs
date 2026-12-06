@@ -502,9 +502,23 @@ impl ConfigStore {
 - 测试：`config::store` 3 个（落盘并换入、写失败保持内存不变、两次更新叠加）。
 - 未做：把 24 处 `read_global::<BackendClient>` 改成构造注入。那是"依赖可见性"的独立议题，牵动每个 View/组件的构造签名，收益与风险都比本轮大；`ConfigStore` 已经把"配置读"这一类全局读取消掉了。
 
-### P5 防腐层（改动量：中，可选）
+### P5 防腐层（已完成）
 
-只做 `Post`，因为成本极低（9 处字段）：
+**状态：已完成**（比原文多做了一步：`UrlStruct` 一并转换，`User` 保留）。
+
+实际落地与差异：
+
+| 项 | 方案原文 | 实际 |
+|---|---|---|
+| 范围 | 只做 `Post` | `Post` + `UrlStruct` 都转；`LinkInfo` 取代 `url_struct` 进入分词器。`User` 保留（登录态/搜索结果是跨页面实体，转换收益低于成本） |
+| 落点 | `acl.rs` + `post_card` 用 `CardData` | 一致；转换发生在**建卡时**，渲染期只读扁平字段 |
+| `PostInfo` 持有 | 未提 | 卡片不再持有 `PostInfo`，预览弹窗改为克隆 `CardData`（`post_info()` → `card_data()`），否则 UI 仍要存一份 DTO |
+| 展示逻辑 | 留在 `model.rs` | `display_name` / `short_time` 随转换一起进 `acl.rs`（转换时就要用），`model.rs` 只留与 DTO 无关的计算 |
+| 守卫 | R4 单点 | `check-layers.sh` 新增致命项：`use weiback::models` 里出现 `Post`/`UrlStruct` 且不在 `acl.rs` 即失败 |
+
+测试 +2（40 → 42）：`from_info_flattens_main_post`（最小 JSON 反序列化 `Post`，验证摊平）、
+`retweeted_is_converted_recursively`（嵌套转发、内层不带附件）；原 `short_time`/`display_name`
+用例随函数迁到 `acl.rs`。
 
 ```rust
 // acl.rs —— 唯一允许 import weiback::models 的文件

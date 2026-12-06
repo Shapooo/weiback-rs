@@ -10,6 +10,7 @@ use weiback::core::task::PostQuery;
 
 use super::state::CollectedFilters;
 use super::{ExplorerView, POSTS_PER_PAGE};
+use crate::acl::CardData;
 use crate::backend::{BackendClient, QueryPosts};
 use crate::components::post_card::{CardCallbacks, OnDeleted, OnImage, OnPreview, PostCardView};
 use crate::ui_bridge::notify_error;
@@ -79,7 +80,7 @@ pub(crate) fn execute_query(
                             .map(|info| {
                                 cx.new(|cx| {
                                     PostCardView::assembled(
-                                        info,
+                                        CardData::from_info(&info),
                                         MAX_CARD_IMAGES,
                                         false,
                                         CardCallbacks {

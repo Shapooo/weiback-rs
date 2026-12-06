@@ -266,7 +266,7 @@ impl ExplorerView {
         wh: gpui_kit::AnyWindowHandle,
         cx: &mut App,
     ) {
-        let Some(info) = card.update(cx, |c, _| c.post_info()).ok() else {
+        let Some(data) = card.update(cx, |c, _| c.card_data()).ok() else {
             return;
         };
         let del_view = view.clone();
@@ -274,7 +274,7 @@ impl ExplorerView {
         let focus = cx.focus_handle();
         let preview = cx.new(|cx| {
             PostCardView::assembled(
-                info,
+                data,
                 usize::MAX,
                 true,
                 CardCallbacks {

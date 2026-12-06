@@ -1,6 +1,6 @@
 //! 富文本：分词 → Markdown 源码 → `TextView` 行内排版（对标 Tauri 版 `ProcessedText`）。
 //!
-//! [`tokenize`] 为纯函数（正文 + `emoji_map` + `url_struct` + `inline_map`
+//! [`tokenize`] 为纯函数（正文 + `emoji_map` + 链接表 + `inline_map`
 //! → [`Segment]`）；[`to_markdown`] 把分段拼成 Markdown（纯文本转义，链接/@/
 //! 话题/内嵌图生成链接语法，表情生成自定义图片语法）；渲染交给
 //! `gpui_kit::base::TextView` 做真正的行内排版 + `max_lines` 行裁，不再按字符截断。
@@ -16,7 +16,8 @@ use gpui_kit::base::{
 };
 use gpui_kit::*;
 use regex::Regex;
-use weiback::models::UrlStruct;
+
+use crate::acl::LinkInfo;
 use weiback::text::{AT_EXPR, EMAIL_EXPR, EMOJI_EXPR, TOPIC_EXPR, URL_EXPR};
 
 /// 表情成图查询：`Arc` + `Send/Sync` 是因为 `MarkdownPlugin` / `TextView` 的
@@ -127,16 +128,13 @@ fn combined_re() -> &'static Regex {
 pub fn tokenize(
     text: &str,
     emoji_map: &HashMap<String, String>,
-    url_struct: Option<&UrlStruct>,
+    links: &[LinkInfo],
     inline_map: &HashMap<String, String>,
 ) -> Vec<Segment> {
-    let url_map: HashMap<&str, _> = url_struct
-        .map(|u| {
-            u.0.iter()
-                .map(|item| (item.short_url.as_str(), item))
-                .collect()
-        })
-        .unwrap_or_default();
+    let url_map: HashMap<&str, &LinkInfo> = links
+        .iter()
+        .map(|link| (link.short_url.as_str(), link))
+        .collect();
 
     let mut email_suffixes = HashSet::new();
     for m in EMAIL_EXPR.find_iter(text) {
@@ -157,15 +155,15 @@ pub fn tokenize(
                 segments.push(Segment::InlinePic {
                     pic_id: pic_id.clone(),
                 });
-            } else if let Some(item) = url_map.get(url) {
-                let label = if item.url_title.is_empty() {
+            } else if let Some(link) = url_map.get(url) {
+                let label = if link.title.is_empty() {
                     "网页链接".to_string()
                 } else {
-                    item.url_title.clone()
+                    link.title.clone()
                 };
                 segments.push(Segment::Link {
                     label,
-                    url: item.long_url.clone().unwrap_or_else(|| url.to_string()),
+                    url: link.long_url.clone().unwrap_or_else(|| url.to_string()),
                 });
             } else {
                 segments.push(Segment::Link {
@@ -295,7 +293,7 @@ fn render_text_view(
 pub struct TextSource<'a> {
     pub text: &'a str,
     pub emoji_map: &'a HashMap<String, String>,
-    pub url_struct: Option<&'a UrlStruct>,
+    pub links: &'a [LinkInfo],
     pub inline_map: &'a HashMap<String, String>,
     /// 表情 id → 已加载图片（`None` = 加载中/失败，框架回退 alt 原文）。
     pub emoji_image: Arc<EmojiImageFn>,
@@ -307,12 +305,7 @@ pub struct TextSource<'a> {
 /// `TextView`（`max_lines` 行裁，无字符截断，不会只剩省略号）。
 pub fn render_preview(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement {
     let flat = src.text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-    let markdown = to_markdown(&tokenize(
-        &flat,
-        src.emoji_map,
-        src.url_struct,
-        src.inline_map,
-    ));
+    let markdown = to_markdown(&tokenize(&flat, src.emoji_map, src.links, src.inline_map));
     render_text_view(
         id,
         markdown,
@@ -333,7 +326,7 @@ pub fn render_full(id: impl Into<ElementId>, src: TextSource<'_>) -> AnyElement 
     let markdown = to_markdown(&tokenize(
         &normalized,
         src.emoji_map,
-        src.url_struct,
+        src.links,
         src.inline_map,
     ));
     render_text_view(id, markdown, src.emoji_image, src.on_inline_pic, None)
@@ -356,7 +349,7 @@ mod tests {
     }
 
     fn plain(text: &str) -> Vec<Segment> {
-        tokenize(text, &HashMap::new(), None, &HashMap::new())
+        tokenize(text, &HashMap::new(), &[], &HashMap::new())
     }
 
     #[test]
@@ -397,7 +390,7 @@ mod tests {
     fn url_in_inline_map_becomes_picture() {
         let url = "https://wx1.sinaimg.cn/a.jpg";
         let inline_map = HashMap::from([(url.to_string(), "pic-1".to_string())]);
-        let segs = tokenize(&format!("图 {url} 完"), &HashMap::new(), None, &inline_map);
+        let segs = tokenize(&format!("图 {url} 完"), &HashMap::new(), &[], &inline_map);
         assert!(segs.contains(&Segment::InlinePic {
             pic_id: "pic-1".into()
         }));
@@ -418,13 +411,13 @@ mod tests {
     #[test]
     fn emoji_known_and_unknown() {
         let map = HashMap::from([("[doge]".to_string(), "img-doge".to_string())]);
-        let known = tokenize("好[doge]", &map, None, &HashMap::new());
+        let known = tokenize("好[doge]", &map, &[], &HashMap::new());
         assert!(known.contains(&Segment::Emoji {
             image_id: "img-doge".into(),
             text: "[doge]".into(),
         }));
 
-        let unknown = tokenize("好[unknown]", &map, None, &HashMap::new());
+        let unknown = tokenize("好[unknown]", &map, &[], &HashMap::new());
         assert!(!unknown.iter().any(|s| matches!(s, Segment::Emoji { .. })));
         assert!(texts(&unknown).iter().any(|t| t.contains("[unknown]")));
     }
