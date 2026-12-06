@@ -224,7 +224,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 }
                 Err(e) => {
                     ctx.task_manager.report_task_error(TaskError {
-                        error_type: TaskErrorType::DownloadMedia(format!("page {}", page)),
+                        error_type: TaskErrorType::Other(format!("page {}", page)),
                         message: e.to_string(),
                     })?;
                 }
@@ -348,7 +348,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 }
                 Err(e) => {
                     ctx.task_manager.report_task_error(TaskError {
-                        error_type: TaskErrorType::DownloadMedia(format!("unfavorite post {}", id)),
+                        error_type: TaskErrorType::Favorite(id),
                         message: e.to_string(),
                     })?;
                 }
@@ -489,7 +489,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 }
                 Err(e) => {
                     ctx.task_manager.report_task_error(TaskError {
-                        error_type: TaskErrorType::DownloadMedia(format!("rebackup post {}", id)),
+                        error_type: TaskErrorType::Post(format!("rebackup post {}", id)),
                         message: e.to_string(),
                     })?;
                 }
@@ -653,7 +653,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         for id in ids {
             if let Err(e) = self.storage.delete_post(ctx.clone(), id, true).await {
                 ctx.task_manager.report_task_error(TaskError {
-                    error_type: TaskErrorType::DownloadMedia(format!("delete post {}", id)),
+                    error_type: TaskErrorType::Post(format!("delete post {}", id)),
                     message: e.to_string(),
                 })?;
             }
@@ -715,7 +715,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 Err(e) => {
                     error!("Failed to check missing images for post {}: {}", id, e);
                     ctx.task_manager.report_task_error(TaskError {
-                        error_type: TaskErrorType::DownloadMedia(format!(
+                        error_type: TaskErrorType::Post(format!(
                             "check images for post {}",
                             id
                         )),
@@ -733,7 +733,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                     Ok(post) => {
                         if let Err(e) = self.processer.process(ctx.clone(), vec![post]).await {
                             ctx.task_manager.report_task_error(TaskError {
-                                error_type: TaskErrorType::DownloadMedia(format!(
+                                error_type: TaskErrorType::Post(format!(
                                     "rebackup post {}",
                                     id
                                 )),
@@ -745,7 +745,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                     }
                     Err(e) => {
                         ctx.task_manager.report_task_error(TaskError {
-                            error_type: TaskErrorType::DownloadMedia(format!("fetch post {}", id)),
+                            error_type: TaskErrorType::Post(format!("fetch post {}", id)),
                             message: e.to_string(),
                         })?;
                     }

@@ -9,7 +9,8 @@ use tracing::{debug, error};
 use weiback::core::task::{PostQuery, SearchTerm};
 
 use super::{ExplorerView, POSTS_PER_PAGE};
-use crate::backend::{BackendClient, notify_error};
+use crate::backend::{BackendClient, QueryPosts};
+use crate::ui_bridge::notify_error;
 use crate::components::post_card::{CardCallbacks, OnDeleted, OnImage, OnPreview, PostCardView};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
@@ -69,7 +70,7 @@ pub(crate) fn execute_query(
             page,
             posts_per_page: POSTS_PER_PAGE,
         };
-        let result = client.query_posts(query).await;
+        let result = client.call(QueryPosts { query }).await;
         cx.update(|cx| {
             let _ = wh.update(cx, |_, window, cx| match result {
                 Ok(paged) => {

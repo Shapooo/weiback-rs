@@ -14,10 +14,12 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::*;
+use weiback::core::TaskRequest;
 use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOptions};
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::backend::{BackendClient, LoginState, StartTask};
+use crate::ui_bridge::{notify_error, notify_success};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
@@ -144,7 +146,7 @@ impl OnlineBackupView {
         cx.spawn(async move |_, cx| {
             let uid = match uid_opt {
                 Some(uid) => uid,
-                None => match client.login_state().await {
+                None => match client.call(LoginState).await {
                     Ok(Some(user)) => user.id,
                     _ => {
                         warn!("backup user rejected: not logged in and no user given");
@@ -169,11 +171,13 @@ impl OnlineBackupView {
                 },
             };
             let result = client
-                .backup_user(BackupUserPostsOptions {
-                    num_pages,
-                    uid,
-                    backup_type,
-                })
+                .call(StartTask(TaskRequest::BackupUser(
+                    BackupUserPostsOptions {
+                        num_pages,
+                        uid,
+                        backup_type,
+                    },
+                )))
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
@@ -218,7 +222,9 @@ impl OnlineBackupView {
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = client
-                .backup_favorites(BackupFavoritesOptions { num_pages })
+                .call(StartTask(TaskRequest::BackupFavorites(
+                    BackupFavoritesOptions { num_pages },
+                )))
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
@@ -253,7 +259,7 @@ impl OnlineBackupView {
         cx.notify();
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.unfavorite_posts().await;
+            let result = client.call(StartTask(TaskRequest::UnfavoritePosts)).await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
                     Ok(()) => {

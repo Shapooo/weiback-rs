@@ -28,7 +28,7 @@ use tracing::debug;
 use weiback::models::User;
 use weiback::utils::pic_url_to_id;
 
-use crate::backend::BackendClient;
+use crate::backend::{BackendClient, SearchUsers};
 use crate::components::ui::hint_line;
 use crate::components::user_avatar::UserAvatar;
 
@@ -113,7 +113,7 @@ impl UserSelector {
                     cx.notify();
                 }
             });
-            let users = match client.search_users(text).await {
+            let users = match client.call(SearchUsers { prefix: text }).await {
                 Ok(users) => users,
                 Err(e) => {
                     debug!("user suggest failed: {e}");

@@ -25,6 +25,8 @@ use weiback::core::Task;
 use weiback::core::task_manager::TaskStatus;
 use weiback::media_downloader::DownloaderStatus;
 
+use crate::backend::BackendStatus;
+
 /// 侧边栏下载列表最多保留行数（下载中全留，完成行只留最新的若干）。
 const MAX_SIDEBAR_ROWS: usize = 6;
 /// 完成行留存：成功色常亮 [`FADE_HOLD`] 后线性淡出，淡完由 [`TaskMonitor::tick_fade`] 移除。
@@ -54,6 +56,8 @@ pub struct TaskMonitor {
     downloads: Vec<DownloadItem>,
     /// 上次为媒体失败弹通知的时间（节流用）。
     last_error_notice: Option<Instant>,
+    /// 后端生命周期：由 `BackendEvent::Status` 推送，状态栏直接读这里。
+    backend_status: BackendStatus,
 }
 
 impl TaskMonitor {
@@ -63,7 +67,18 @@ impl TaskMonitor {
             queue_length: 0,
             downloads: Vec::new(),
             last_error_notice: None,
+            backend_status: BackendStatus::Running,
         }
+    }
+
+    /// 后端状态变化（初始化失败 / actor 崩溃）。
+    pub fn set_backend_status(&mut self, status: BackendStatus) {
+        self.backend_status = status;
+    }
+
+    /// 状态栏读取的后端状态。
+    pub fn backend_status(&self) -> &BackendStatus {
+        &self.backend_status
     }
 
     pub fn on_task_updated(&mut self, task: Task) {

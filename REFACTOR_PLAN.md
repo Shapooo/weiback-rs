@@ -387,7 +387,21 @@ async fn actor_loop(core: Arc<Core>, mut rx: mpsc::Receiver<Envelope>, gate: Ses
 `spawn_event_pump` / `handle_event_in_ui` / `spawn_initial_sync` / `spawn_fade_ticker` / `notify_*` 全是 UI 策略，移到 `ui_bridge.rs`。`backend` 从此只依赖 `weiback` + `runtime` + `prefs`，**不依赖 `components` 与 `Window`**。
 同时把通知标题从硬编码"媒体下载失败"改为按 `TaskErrorType` 映射（配合给 `TaskErrorType` 补 `Config/Post/Favorite` 变体）。
 
-**验收**：`grep -rn "unbounded_channel" gpui-app/src` 为空；`backend/` 内无 `Window`/`Notification` 字样；单测覆盖 `Timeout`、`Crashed`、`downcast` 三个分支（用 `struct Sleep(Duration)` 假 op，无需真 Core）。
+**验收**：`backend/` 内无 `Window`/`Notification` 字样；命令通道有界；单测覆盖 `Timeout`、`Crashed`、成功透传三个分支（用假 future，无需真 Core）。
+
+**状态：已完成。** 与方案原文的差异：
+
+| 项 | 方案原文 | 实际做法 | 原因 |
+|---|---|---|---|
+| `BackendCommand` | 收编为 17 个 op | **整个枚举删除**，`call<O: BackendOp>` 泛型入口 | 枚举本身就是那层多余透传；删掉后"加操作"只加结构体 |
+| 状态栏驱动 | `watch<BackendStatus>` + 前台订阅循环 | `BackendEvent::Status` 事件 + `TaskMonitor` 承载 | 已有事件泵就是现成的"tokio→UI"通道；多一路 `watch` 等于再养一条生命周期 |
+| 事件通道 | 一并改有界 | **保持无界**，只把命令通道改有界 | 事件生产者是 Core 回调，不能阻塞；丢事件则进度条停在半路 |
+| `GetVideoBlob` | 保留（`#[allow(dead_code)]`） | **删除该 op** | 本分支没有播放器调用方；`player` 分支 rebase 时按同样形状加一个结构体即可（这正是新模型的收益） |
+| 错误分类 | `TaskErrorType` 补变体 | `DownloadMedia` / `Favorite(i64)` / `Post(String)` / `Other(String)`，并修正了 9 处误归类 | 原先"取消收藏失败"也被标成 `DownloadMedia`，UI 只能报"媒体下载失败" |
+| 超时 | 短 30s / blob 60s | 30s / blob 120s / 网络 60s / 长任务无 | 单张 blob 可能走磁盘解密 + 解码，60s 偏紧 |
+| 监督测试 | 假 `Sleep` op | `supervise(name, budget, fut)` 抽出后直接喂 future | 不依赖 `Core`，三条分支都能测 |
+
+**遗留（有意）**：`SaveConfig` 仍是"先改内存再落盘"（P4 的 `ConfigStore` 会反转为"先落盘再生效"）；`StartTask` 返回 `()` 表示"已入队"，与旧的 `Ok(())` 语义一致。
 
 ### P3 核心库接口（改动量：中）
 
@@ -499,7 +513,9 @@ impl From<PostInfo> for CardData { /* 全部投影逻辑在这 */ }
 脚本分两段：
 
 - **致命项**（当前已满足，违反即退出码 1）：`components` 不依赖 `crate::app`；`prefs`/`nav`/`runtime` 零 crate 内依赖；`image_loader` 与 `rich_text` 不依赖 `post_card`；`config`/`prefs` 不依赖 `components`；`thumb_disk` 不依赖 `backend`；配置错误不得包成 `InconsistentTask`。
-- **待办项**（只打印计数，不失败）：`backend` 里的 `Window`/`Notification`、`BackendCommand` 枚举、无界通道、跨组件 `read_global`、UI 直接使用 `weiback::models`——随 P2/P4/P5 逐项清零后提升为致命项。
+- **待办项**（只打印计数，不失败）：跨组件 `read_global`（P4）、UI 直接使用 `weiback::models`（P5）——逐项清零后提升为致命项。
+
+P2 之后新增的两条致命项：`backend/` 内不得出现 `Window`/`Notification`；命令通道必须是 `mpsc::channel`（`unbounded_channel::<Envelope>` 违规，事件通道无界是有意设计）。
 
 这个脚本是本次重构"防回弹"的关键——否则半年后又会有人用 `Global` 把环接回去。建议直接挂进 CI 和 `cargo clippy` 那一步之前。
 

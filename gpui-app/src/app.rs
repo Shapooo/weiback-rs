@@ -31,8 +31,8 @@ pub struct WeibackApp {
     sidebar_collapsed: bool,
     /// 主窗口句柄：导航切换等无 `Window` 上下文处经它回前景（如用户页重查的通知）。
     window_handle: AnyWindowHandle,
-    /// 后端启停状态：状态栏左侧常驻显示（`main.rs` 初始化时传入）。
-    backend_status: BackendStatus,
+    /// 后端启停状态在 `TaskMonitor` 里（由 `BackendEvent::Status` 推送），
+    /// 状态栏就地读，不再由 `main.rs` 传一个只在启动时有效的快照。
     monitor: Entity<TaskMonitor>,
     online_backup: Entity<OnlineBackupView>,
     explorer: Entity<ExplorerView>,
@@ -47,7 +47,7 @@ pub struct WeibackApp {
 }
 
 impl WeibackApp {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>, backend_status: BackendStatus) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         debug!("WeibackApp created, page={:?}", NavPage::OnlineBackup);
         let monitor = cx.new(|_| TaskMonitor::new());
         let weak = cx.entity().downgrade();
@@ -60,7 +60,6 @@ impl WeibackApp {
             current: NavPage::OnlineBackup,
             sidebar_collapsed: false,
             window_handle: window.window_handle(),
-            backend_status,
             monitor: monitor.clone(),
             online_backup: cx.new(|cx| OnlineBackupView::new(window, cx, monitor.clone())),
             explorer: cx.new(|cx| ExplorerView::new(window, cx, monitor.clone())),
@@ -136,10 +135,17 @@ impl WeibackApp {
     /// 状态栏左侧：后端连接状态（Application 节的 Connected 位）。
     fn render_backend_state(&self, cx: &App) -> AnyElement {
         let row = h_flex().items_center().gap_1();
-        match &self.backend_status {
+        match self.monitor.read(cx).backend_status() {
             BackendStatus::Running => row
                 .child(Icon::new(IconName::Check).xsmall())
                 .child("已连接")
+                .into_any_element(),
+            // actor 捕获到 panic：请求已失败，进程还活着。诚实提示需重启，
+            // 而不是继续显示"已连接"。
+            BackendStatus::Crashed => row
+                .text_color(cx.theme().danger)
+                .child(Icon::new(IconName::TriangleAlert).xsmall())
+                .child("后端异常（需重启）")
                 .into_any_element(),
             BackendStatus::Error { .. } => row
                 .text_color(cx.theme().danger)

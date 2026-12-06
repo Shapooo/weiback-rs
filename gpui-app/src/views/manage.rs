@@ -18,11 +18,12 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 use tracing::{error, info};
-use weiback::core::CleanupInvalidPostsOptions;
+use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
 use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, BackendResult, notify_error, notify_success};
+use crate::backend::{BackendClient, BackendResult, StartTask};
+use crate::ui_bridge::{notify_error, notify_success};
 
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::thumb_disk::{self, ThumbStats, format_bytes};
@@ -270,9 +271,11 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .cleanup_pictures(CleanupPicturesOptions {
-                                    policy: ResolutionPolicy::Highest,
-                                })
+                                .call(StartTask(TaskRequest::CleanupPictures(
+                                    CleanupPicturesOptions {
+                                        policy: ResolutionPolicy::Highest,
+                                    },
+                                )))
                                 .await
                         },
                     ),
@@ -288,9 +291,11 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .cleanup_pictures(CleanupPicturesOptions {
-                                    policy: ResolutionPolicy::Lowest,
-                                })
+                                .call(StartTask(TaskRequest::CleanupPictures(
+                                    CleanupPicturesOptions {
+                                        policy: ResolutionPolicy::Lowest,
+                                    },
+                                )))
                                 .await
                         },
                     ),
@@ -334,7 +339,7 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        |client| async move { client.cleanup_outdated_avatars().await },
+                        |client| async move { client.call(StartTask(TaskRequest::CleanupOutdatedAvatars)).await },
                     )],
                 ))
         });
@@ -376,9 +381,11 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .cleanup_invalid_posts(CleanupInvalidPostsOptions {
-                                    clean_retweeted_invalid: false,
-                                })
+                                .call(StartTask(TaskRequest::CleanupInvalidPosts(
+                                    CleanupInvalidPostsOptions {
+                                        clean_retweeted_invalid: false,
+                                    },
+                                )))
                                 .await
                         },
                     ),
@@ -394,9 +401,11 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .cleanup_invalid_posts(CleanupInvalidPostsOptions {
-                                    clean_retweeted_invalid: true,
-                                })
+                                .call(StartTask(TaskRequest::CleanupInvalidPosts(
+                                    CleanupInvalidPostsOptions {
+                                        clean_retweeted_invalid: true,
+                                    },
+                                )))
                                 .await
                         },
                     ),
@@ -446,14 +455,14 @@ impl ManageView {
                                 Ok(freed) => notify_success(
                                     window,
                                     cx,
-                                    &format!(
+                                    format!(
                                         "缩略图缓存已清空：{} 个文件，释放 {}",
                                         freed.files,
                                         format_bytes(freed.bytes)
                                     ),
                                 ),
                                 Err(e) => {
-                                    notify_error(window, cx, "清理缩略图缓存失败", &e.to_string())
+                                    notify_error(window, cx, "清理缩略图缓存失败", e)
                                 }
                             });
                             done.update(cx, |v, cx| {
@@ -514,7 +523,7 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        |client| async move { client.cleanup_invalid_pictures().await },
+                        |client| async move { client.call(StartTask(TaskRequest::CleanupInvalidPictures)).await },
                     )],
                 ))
         });

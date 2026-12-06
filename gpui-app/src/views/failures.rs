@@ -14,9 +14,12 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error};
+use weiback::core::TaskRequest;
+use weiback::core::task::RetryFailedMediaOptions;
 use weiback::media_failure::{FailedMediaEntry, MediaKind};
 
-use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
+use crate::backend::{BackendClient, ClearFailedMedia, ListFailedMedia, StartTask};
+use crate::ui_bridge::{notify_error, notify_info, notify_success};
 use crate::components::task_monitor::TaskMonitor;
 
 pub struct FailuresView {
@@ -75,7 +78,7 @@ impl FailuresView {
         self.error = None;
         cx.notify();
         cx.spawn(async move |_, cx| {
-            let result = client.list_failed_media().await;
+            let result = client.call(ListFailedMedia).await;
             cx.update(|cx| {
                 let _ = this.update(cx, |v, cx| {
                     v.loading = false;
@@ -86,7 +89,7 @@ impl FailuresView {
                         }
                         Err(e) => {
                             error!("list failed media failed: {e}");
-                            v.error = Some(e);
+                            v.error = Some(e.to_string());
                         }
                     }
                     cx.notify();
@@ -105,7 +108,11 @@ impl FailuresView {
         });
         let this = view.clone();
         cx.spawn(async move |cx| {
-            let result = client.retry_failed_media(urls).await;
+            let result = client
+                .call(StartTask(TaskRequest::RetryFailedMedia(
+                    RetryFailedMediaOptions { urls },
+                )))
+                .await;
             cx.update(|cx| {
                 let _ = wh.update(cx, |_, window, cx| match &result {
                     Ok(()) => notify_info(window, cx, "已开始重试，进度见底部状态栏"),
@@ -125,7 +132,11 @@ impl FailuresView {
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         let this = view.clone();
         cx.spawn(async move |cx| {
-            let result = client.clear_failed_media(Some(vec![url.clone()])).await;
+            let result = client
+                .call(ClearFailedMedia {
+                    urls: Some(vec![url.clone()]),
+                })
+                .await;
             cx.update(|cx| {
                 let _ = wh.update(cx, |_, window, cx| match &result {
                     Ok(_) => notify_success(window, cx, "已忽略该项"),
@@ -151,10 +162,10 @@ impl FailuresView {
         });
         let this = view.clone();
         cx.spawn(async move |cx| {
-            let result = client.clear_failed_media(None).await;
+            let result = client.call(ClearFailedMedia { urls: None }).await;
             cx.update(|cx| {
                 let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(n) => notify_success(window, cx, &format!("已清空 {n} 项")),
+                    Ok(n) => notify_success(window, cx, format!("已清空 {n} 项")),
                     Err(e) => notify_error(window, cx, "清空失败清单失败", e),
                 });
                 this.update(cx, |v, cx| {

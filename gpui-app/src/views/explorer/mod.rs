@@ -34,10 +34,12 @@ use gpui_kit_assets::IconName as AssetIconName;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
+use weiback::core::TaskRequest;
 use weiback::core::task::{AttachedImage, ExportJobOptions, ExportOutputConfig, SearchTerm};
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, BackendResult, notify_error, notify_info, notify_success};
+use crate::backend::{BackendClient, BackendResult, StartTask};
+use crate::ui_bridge::{notify_error, notify_info, notify_success};
 use crate::components::lightbox::LightboxView;
 use crate::components::post_card::{
     CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, CardCallbacks, PostCardView,
@@ -562,7 +564,7 @@ impl ExplorerView {
                     export_dir: dir,
                 },
             };
-            let result = client.export_posts(options).await;
+            let result = client.call(StartTask(TaskRequest::Export(options))).await;
             cx.update(|cx| {
                 let _ = wh.update(cx, |_, window, cx| match &result {
                     Ok(()) => {
@@ -587,7 +589,11 @@ impl ExplorerView {
             cx,
             "rebackup",
             "批量重新备份任务已成功启动",
-            |client, query| async move { client.rebackup_posts(query).await },
+            |client, query| async move {
+                client
+                    .call(StartTask(TaskRequest::RebackupPosts(query)))
+                    .await
+            },
         );
     }
 
@@ -599,7 +605,11 @@ impl ExplorerView {
             cx,
             "rebackup-missing",
             "重新备份缺失图片任务已成功启动",
-            |client, query| async move { client.rebackup_missing_images(query).await },
+            |client, query| async move {
+                client
+                    .call(StartTask(TaskRequest::RebackupMissingImages(query)))
+                    .await
+            },
         );
     }
 

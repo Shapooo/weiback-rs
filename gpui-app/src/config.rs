@@ -4,7 +4,7 @@
 //! `weiback::config::Config`（纯数据结构，文件 IO 全在这里），`ui` 是前端
 //! 自己的配置项（形状定义在叶子模块 [`crate::prefs`]）。
 //! 后端 `Core` 在启动时由 [`load_or_create`] 的结果注入，
-//! 运行时变更经 `BackendCommand::{SetConfig,SetDarkMode}` 由 actor 串行写盘，
+//! 运行时变更经 `SaveConfig` / `SetDarkMode` / `SetThumbCache` 操作由 actor 串行写盘，
 //! UI 线程不直接写文件，避免读写竞态。
 use std::{
     fs,

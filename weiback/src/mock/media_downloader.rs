@@ -200,6 +200,7 @@ mod local_tests {
                 assert_eq!(*err_url, url.to_string());
                 assert!(errors[0].message.contains("not found"));
             }
+            other => panic!("unexpected error type: {other:?}"),
         }
     }
 
@@ -232,6 +233,7 @@ mod local_tests {
                 assert_eq!(*err_url, url.to_string());
                 assert!(errors[0].message.contains("URL not mocked"));
             }
+            other => panic!("unexpected error type: {other:?}"),
         }
     }
 }

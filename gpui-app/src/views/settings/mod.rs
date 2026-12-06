@@ -28,7 +28,8 @@ use tracing::{debug, error, info, warn};
 use weiback::config::Config;
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
+use crate::backend::{BackendClient, SaveConfig, SetDarkMode, SetThumbCache};
+use crate::ui_bridge::{notify_error, notify_info, notify_success};
 use crate::prefs::{self, ThumbCacheSettings};
 
 mod ops;
@@ -167,7 +168,7 @@ impl SettingsView {
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         let dark = this.dark_mode;
         cx.spawn(async move |_| {
-            if let Err(e) = client.set_dark_mode(dark).await {
+            if let Err(e) = client.call(SetDarkMode { dark }).await {
                 error!("persist dark_mode failed: {e}");
             }
         })
@@ -284,9 +285,9 @@ impl SettingsView {
         cx.notify();
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = match client.set_config(cfg.clone()).await {
+            let result = match client.call(SaveConfig { config: cfg.clone() }).await {
                 Ok(()) => client
-                    .set_thumb_cache(thumb.clone())
+                    .call(SetThumbCache { settings: thumb.clone() })
                     .await
                     .map(|()| (cfg, thumb)),
                 Err(e) => Err(e),

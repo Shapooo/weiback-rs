@@ -8,9 +8,8 @@
 //!   tmp + rename 原子写入，避免读到半文件）。同 id 已有任一后缀文件即跳过，
 //!   跨重启也保持“先到先得”，与内存语义对齐。
 //! - 配额：写入后做节流修剪（60 秒至多一次），按 mtime 从旧到新删到预算内。
-//! - 开关 / 目录 / 上限来自 `UiConfig`，经 `BackendCommand::SetThumbCache`
-//!   由 actor 持久化；运行时快照放在本模块静态里（`spawn_blocking`
-//!   上下文拿不到 `cx` / `Global`）。
+//! - 开关 / 目录 / 上限来自 `crate::prefs`（持久化走 `SetThumbCache` 操作）；
+//!   运行时快照就在 `prefs` 的静态里——`spawn_blocking` 上下文拿不到 `cx`。
 //! - 并发约束：调用方跑在 GPUI 前台执行器上（无 Tokio reactor），所有
 //!   `tokio::fs` 必须发生在 `crate::runtime::handle` 常驻 runtime 内——对外入口
 //!   （`read`/`stats`/`clear`）内部自行 `spawn` 转一手，调用方只管 await。

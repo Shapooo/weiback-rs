@@ -72,6 +72,12 @@ pub struct Task {
 pub enum TaskErrorType {
     /// Failed to download a specific media file. Contains the URL.
     DownloadMedia(String),
+    /// 收藏状态同步失败（取消收藏 / 标记收藏）。携带帖子 id。
+    Favorite(i64),
+    /// 帖子级操作失败（重新备份单帖 / 抓取正文 / 删除）。携带上下文描述。
+    Post(String),
+    /// 其他非致命错误（例如某一页抓取失败）。
+    Other(String),
 }
 
 /// A non-fatal error record for a specific operation within a larger task.

@@ -16,7 +16,8 @@ use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error, info, warn};
 use weiback::models::User;
 
-use crate::backend::{BackendClient, notify_error, notify_info, notify_success};
+use crate::backend::{BackendClient, GetSmsCode, Login, LoginState};
+use crate::ui_bridge::{notify_error, notify_info, notify_success};
 
 /// 登录状态机（与 Tauri 版 Phone/Code/LoggedIn 三态对应）。
 enum LoginPhase {
@@ -98,7 +99,7 @@ impl UserView {
         self.set_busy(true, cx);
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.get_sms_code(phone.clone()).await;
+            let result = client.call(GetSmsCode { phone: phone.clone() }).await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
                     Ok(()) => {
@@ -110,7 +111,7 @@ impl UserView {
                             cx.notify();
                         });
                         info!("sms code sent to {phone}");
-                        notify_success(window, cx, &format!("验证码已发送至 {phone}"));
+                        notify_success(window, cx, format!("验证码已发送至 {phone}"));
                     }
                     Err(e) => {
                         done.update(cx, |v, cx| {
@@ -136,7 +137,7 @@ impl UserView {
         self.set_busy(true, cx);
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.login(code).await;
+            let result = client.call(Login { code }).await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
                     Ok(user) => {
@@ -149,7 +150,7 @@ impl UserView {
                             cx.notify();
                         });
                         info!("login succeeded: {name}");
-                        notify_success(window, cx, &format!("欢迎回来，{name}"));
+                        notify_success(window, cx, format!("欢迎回来，{name}"));
                     }
                     Err(e) => {
                         done.update(cx, |v, cx| {
@@ -178,7 +179,7 @@ fn spawn_login_state(
 ) {
     let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
     cx.spawn(async move |cx| {
-        let result = client.login_state().await;
+        let result = client.call(LoginState).await;
         cx.update(|cx| {
             let _ = window_handle.update(cx, |_, window, cx| match result {
                 Ok(Some(user)) => {

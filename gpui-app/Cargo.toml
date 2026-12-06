@@ -10,6 +10,10 @@ path = "src/main.rs"
 [dependencies]
 weiback = { path = "../weiback" }
 
+# 后端命令对象：trait 里写 async fn；panic 监督用 FutureExt::catch_unwind。
+async-trait = { workspace = true }
+futures = { workspace = true }
+
 # GPUI UI 框架：只依赖 gpui-kit（它内部已带匹配版本的 gpui，
 # `use gpui_kit::*` 即 GPUI API），不要再单独依赖 gpui，避免双版本类型冲突。
 gpui-kit = "0.7"
@@ -33,8 +37,6 @@ image = { workspace = true }
 anyhow = { workspace = true }
 lru = "0.18"
 
-[dev-dependencies]
-futures = { workspace = true }
 
 [build-dependencies]
 # 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe（其它平台空转）。

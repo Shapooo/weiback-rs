@@ -41,7 +41,8 @@ use tracing::{error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions, PostInfo};
 use weiback::models::UrlStruct;
 
-use crate::backend::{BackendClient, notify_error, notify_success};
+use crate::backend::BackendClient;
+use crate::ui_bridge::{notify_error, notify_success};
 use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;

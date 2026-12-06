@@ -6,6 +6,7 @@ mod config;
 mod nav;
 mod prefs;
 mod runtime;
+mod ui_bridge;
 mod views;
 
 use gpui_kit::AppContext;
@@ -52,6 +53,7 @@ fn main() {
         let mut init = backend::init_backend(cx);
         match &init.status {
             backend::BackendStatus::Running => tracing::info!("backend running"),
+            backend::BackendStatus::Crashed => tracing::error!("backend crashed"),
             backend::BackendStatus::Error { message } => {
                 tracing::error!("backend init failed: {message}")
             }
@@ -103,7 +105,7 @@ fn main() {
 
         cx.spawn(async move |cx| {
             cx.open_window(window_options, |window, cx| {
-                let view = cx.new(|cx| app::WeibackApp::new(window, cx, init.status.clone()));
+                let view = cx.new(|cx| app::WeibackApp::new(window, cx));
                 let monitor = view.read(cx).task_monitor();
                 // 关闭 veto：同步判 pending，忙则弹框并返回 false（同步回调内不能 await）。
                 close_guard::init_close_guard(cx, monitor.clone());
@@ -117,12 +119,12 @@ fn main() {
                     false
                 });
                 if let Some(rx) = init.event_rx.take() {
-                    backend::spawn_event_pump(rx, monitor.clone(), window.window_handle(), cx);
+                    ui_bridge::spawn_event_pump(rx, monitor.clone(), window.window_handle(), cx);
                 }
                 // 启动初始同步：开窗时已有进行中任务直接补进状态栏。
-                backend::spawn_initial_sync(init.client.clone(), monitor.clone(), cx);
+                ui_bridge::spawn_initial_sync(init.client.clone(), monitor.clone(), cx);
                 // 完成行淡出：定时推进 opacity 并重渲染（无 fading 行时空转）。
-                backend::spawn_fade_ticker(monitor, cx);
+                ui_bridge::spawn_fade_ticker(monitor, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             })
             .expect("failed to open window");

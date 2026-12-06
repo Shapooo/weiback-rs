@@ -491,6 +491,7 @@ mod local_tests {
             TaskErrorType::DownloadMedia(err_url) => {
                 assert_eq!(err_url, url.as_str());
             }
+            other => panic!("unexpected error type: {other:?}"),
         }
         mock.assert_async().await;
     }
@@ -544,6 +545,7 @@ mod local_tests {
                 assert_eq!(Url::parse(err_url), Url::parse(&url));
                 assert_eq!(errors[0].message, "I/O error: permission denied");
             }
+            other => panic!("unexpected error type: {other:?}"),
         }
         mock.assert_async().await;
     }

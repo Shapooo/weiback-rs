@@ -24,7 +24,7 @@ use gpui_kit::*;
 use image::{ImageDecoder as _, ImageEncoder as _};
 use tracing::debug;
 
-use crate::backend::BackendClient;
+use crate::backend::{BackendClient, GetPictureBlob};
 use crate::runtime::handle;
 use crate::components::image_cache::{
     CachedImage, cached_full, cached_thumb, store_full, store_thumb,
@@ -104,7 +104,11 @@ pub(crate) fn subscribe_full(id: String, image: WeakEntity<AsyncImage>) -> bool 
 
 /// 经 Actor 拉取 blob（await 期间不占 UI 线程；串行排队见阶段 5-1b，暂缓）。
 pub(crate) async fn fetch_bytes(client: &BackendClient, id: &str) -> Option<Vec<u8>> {
-    client.get_picture_blob(id.to_string()).await.ok().flatten()
+    client
+        .call(GetPictureBlob { id: id.to_string() })
+        .await
+        .ok()
+        .flatten()
 }
 
 /// 文件头解析自然尺寸（不做全图解码，便宜；透传路径与灯箱用）。

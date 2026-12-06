@@ -7,7 +7,8 @@ use tracing::error;
 use weiback::models::PictureDefinition;
 
 use super::SettingsView;
-use crate::backend::{BackendClient, notify_error};
+use crate::backend::{BackendClient, GetConfig};
+use crate::ui_bridge::notify_error;
 
 /// `QUALITIES` 下标 <-> `PictureDefinition` 映射（顺序与 Tauri 版一致）。
 pub(crate) const QUALITY_DEFS: [PictureDefinition; 7] = [
@@ -32,7 +33,7 @@ pub(crate) fn spawn_load(
 ) {
     let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
     cx.spawn(async move |cx| {
-        let result = client.get_config().await;
+        let result = client.call(GetConfig).await;
         cx.update(|cx| {
             let _ = window_handle.update(cx, |_, window, cx| match result {
                 Ok(cfg) => {
@@ -41,7 +42,7 @@ pub(crate) fn spawn_load(
                 Err(e) => {
                     error!("load config failed: {e}");
                     let _ = view.update(cx, |v, cx| {
-                        v.load_error = Some(e.clone());
+                        v.load_error = Some(e.to_string());
                         cx.notify();
                     });
                     notify_error(window, cx, "加载设置失败", &e);

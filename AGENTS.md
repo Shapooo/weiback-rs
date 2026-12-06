@@ -31,16 +31,19 @@ cargo run -p gpui-app
 - `gpui-app` — GPUI native frontend. Binary `weiback-gpui`
 - `tools` — `db-upgrade-tool` binary for migrating v0.2.x databases
 
-### GPUI backend bridge (`gpui-app/src/backend.rs`)
+### GPUI backend bridge (`gpui-app/src/backend/`)
 
-The UI never touches `Arc<Core>` directly. All backend access goes through an **Actor command channel**:
+The UI never touches `Arc<Core>` directly. All backend access goes through **command objects** on an actor channel:
 
-- `BackendCommand` — one variant per backend operation.
-- `BackendClient` (a `Global`, `Clone`) — UI calls `client.query_posts(..).await` etc.; each call sends the command plus a `oneshot` reply channel. Methods take `&self`; clone the client into a task when a `Send` future is needed.
-- `actor_loop` (on a dedicated multi-thread tokio `Runtime` held in a `OnceLock`) — executes all `Core` calls exclusively and replies.
-- `BackendEvent` (`TaskUpdated` / `TaskError` / `DownloaderStatus`) — pushed from `TaskEventListener` + `MediaDownloaderStatusListener` impls over an `mpsc` channel, pumped back on the GPUI foreground executor and surfaced via `gpui-kit` `Notification` (`WindowExt::push_notification`).
-- Session gating: `LoginState`/`Login` wait on a `watch` channel until the background `login_with_session` restore finishes, eliminating a startup race where `login_state` could return `None` before restore completed.
-- `weiback` keeps only engine API used by the GPUI bridge (`Core` is `Send + Sync`); dead Tauri-era shims were removed (`Core::get_and_clear_task_errors`, `models::build_comments`; `check_unfavorited` is `#[cfg(test)]`-only). The UI still never touches `Arc<Core>` directly.
+- `BackendOp` — one struct per backend operation (`backend/op.rs`). Each op declares its own `timeout()`, `needs_session()` and (via `StartTask`) "enqueue only" semantics. Adding an operation = adding a struct + a call site — no enum variant, no forwarding method, no dispatch arm.
+- `BackendClient` (a `Global`, `Clone`) — one entry point: `client.call(QueryPosts { query }).await`. Replies are type-erased (`Box<dyn Any + Send>`) and downcast to the op's `Output`; mismatch surfaces as `BackendError::Protocol`.
+- `StartTask(TaskRequest)` — the 11 long-running tasks collapse into this single op ("enqueue then return; progress via events").
+- `actor_loop` (on the multi-thread tokio runtime from `runtime.rs`) — bounded command queue (`CMD_QUEUE`), per-op `tokio::time::timeout`, and `catch_unwind` supervision: a panic fails that one request and flips status to `BackendStatus::Crashed` instead of killing the actor. Timeouts must live here — the GPUI foreground executor has no tokio reactor.
+- Session gating — only ops whose `needs_session()` is true wait for the startup `login_with_session` restore; image/DB queries no longer queue behind it.
+- `BackendEvent` (`TaskUpdated` / `TaskError` / `DownloaderStatus` / `Status`) — pushed from listeners over an **unbounded** mpsc (events must not be dropped; producers are Core callbacks that cannot block) and pumped back to the UI thread by `ui_bridge.rs`.
+- `BackendStatus` is no longer a startup-only snapshot: `Status` events update `TaskMonitor`, and the status bar reads it (a crash shows "后端异常（需重启）").
+- `ui_bridge.rs` owns the UI policy: event pump, notifications, fade ticker, initial sync. The `backend/` tree contains no `Window`/`Notification` code — enforced by `scripts/check-layers.sh`.
+- `TaskErrorType` distinguishes `DownloadMedia` / `Favorite` / `Post` / `Other`, so notifications no longer report "media download failed" for a failed unfavorite.
 
 ### GPUI UI framework facts (verified, non-obvious)
 
@@ -54,9 +57,9 @@ The UI never touches `Arc<Core>` directly. All backend access goes through an **
 ### Data flow
 ```
 [GPUI views/components]
-        |  BackendClient (Global) --BackendCommand--> actor_loop (tokio)
+        |  BackendClient (Global) --call(op)--> actor_loop (tokio, bounded)
         |  <------------------ oneshot reply --------
-        |  <--- BackendEvent (mpsc) --- listeners --- progress/errors
+        |  <--- BackendEvent (mpsc) --- listeners --- progress/errors/status
                             |
                      Arc<Core> (actor-owned)
                             |
@@ -77,7 +80,8 @@ The UI never touches `Arc<Core>` directly. All backend access goes through an **
 | File | Purpose |
 |---|---|
 | `gpui-app/src/main.rs` | GPUI entry. stdout tracing init, `gpui_kit::init`, `init_backend`, event pump, window open. `mod backend`, `mod close_guard` live here |
-| `gpui-app/src/backend.rs` | Actor bridge described above |
+| `gpui-app/src/backend/` | Bridge: `op.rs` (command objects), `client.rs` (`call`), `actor.rs` (queue/timeout/panic supervision), `event.rs` |
+| `gpui-app/src/ui_bridge.rs` | UI policy for backend events: pump, notifications, fade ticker, initial task sync |
 | `gpui-app/src/close_guard.rs` | Close intercept: `CloseGuard` global + confirm dialog; wired to `on_window_should_close` / `Quit` / `on_window_closed` in `main.rs` |
 | `gpui-app/src/config.rs` | `AppConfig` file IO (`core` + `ui` sections); runtime writes go through the actor (`SetConfig`/`SetDarkMode`), never directly from UI code |
 | `gpui-app/src/app.rs` | `WeibackApp` root entity (composition root): page dispatch + sidebar state + `on_nav` callback |
@@ -92,7 +96,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through an **
 ### GPUI frontend patterns
 - **State**: per-view Entities + `BackendClient` global. No router library: `WeibackApp.current: NavPage` + match.
 - **Async**: `cx.spawn` (foreground, futures need not be `Send`) + `AsyncApp::update` / `AnyWindowHandle::update` to get a `Window` for notifications.
-- **Errors**: `notify_error` / `notify_success` / `notify_info` in `backend.rs` (kit `Notification`).
+- **Errors**: `notify_error` / `notify_success` / `notify_info` in `ui_bridge.rs` (kit `Notification`); they take `impl Display`.
 - **Lists**: `ScrollableElement` trait (`.overflow_y_scrollbar().id(..)`) + theme `ScrollbarMode::Scrolling` set in `main.rs`. Explorer waterfall = explicit columns + round-robin (flex-wrap aligns rows; true masonry needs manual columns).
 - **Selects**: kit `Select` (`SelectState::new(vec, Some(IndexPath::default().row(i)))` + `subscribe_in` on `SelectEvent::Confirm`); borderless in-input variant via `.appearance(false)` as `Input::prefix` (see form story).
 - **API layer**: `BackendClient` methods only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
