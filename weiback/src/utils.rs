@@ -334,6 +334,15 @@ pub fn extract_standalone_pic_metas(
     extract_current_standalone_pic_metas(source, definition)
 }
 
+/// LivePhoto 视频 URL 的唯一取值口径：`video` 优先，缺失时回落 `video_hd`。
+///
+/// 下载侧（`PostProcesser`）与展示侧（`extract_standalone_images`）必须共用这一个函数。
+/// 之前两边各写一份 `video.or(video_hd)` / 只用 `video`，结果会出现
+/// “卡片显示 LIVE 角标、视频却从没下载过”的错位。
+pub fn livephoto_video_url(info: &PicInfoItem) -> Option<&Url> {
+    info.video.as_ref().or(info.video_hd.as_ref())
+}
+
 /// Extracts standalone images from a post, including type information (LivePhoto, VideoCover, etc.).
 pub fn extract_standalone_images(post: &Post) -> Vec<AttachedImage> {
     let source = post.retweeted_status.as_deref().unwrap_or(post);
@@ -347,7 +356,7 @@ pub fn extract_standalone_images(post: &Post) -> Vec<AttachedImage> {
             let mut img = AttachedImage::Normal { id: id.clone() };
             if let Some(info) = pic_infos.and_then(|infos| infos.get(id))
                 && let PicInfoType::Livephoto = info.r#type
-                && let Some(video_url) = info.video.as_ref().or(info.video_hd.as_ref())
+                && let Some(video_url) = livephoto_video_url(info)
             {
                 img = AttachedImage::LivePhoto {
                     id: id.clone(),
@@ -365,7 +374,7 @@ pub fn extract_standalone_images(post: &Post) -> Vec<AttachedImage> {
                 MixMediaInfoItem::Pic { id, data } => {
                     let id = id.clone();
                     let img = if let PicInfoType::Livephoto = data.r#type
-                        && let Some(video_url) = data.video.as_ref().or(data.video_hd.as_ref())
+                        && let Some(video_url) = livephoto_video_url(data)
                     {
                         AttachedImage::LivePhoto {
                             id,

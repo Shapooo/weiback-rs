@@ -68,6 +68,26 @@ impl FileSystemVideoStorage {
         }
     }
 
+    /// 视频在本地的绝对路径（数据库有记录且文件确实存在时）。
+    ///
+    /// 播放器需要的是**路径**而不是字节：ffmpeg 直接读文件可以自己 seek，
+    /// 也省掉把整段视频读进内存再写进管道的两次拷贝。
+    pub async fn get_video_absolute_path<'e, E>(
+        &self,
+        video_path: &Path,
+        executor: E,
+        url: &Url,
+    ) -> Result<Option<PathBuf>>
+    where
+        E: Executor<'e, Database = Sqlite>,
+    {
+        let Some(relative_path) = video::get_video_path(executor, url).await? else {
+            return Ok(None);
+        };
+        let absolute_path = video_path.join(relative_path);
+        Ok(absolute_path.exists().then_some(absolute_path))
+    }
+
     /// Saves a video's binary content to the file system and its metadata to the database.
     ///
     /// Creates necessary parent directories if they don't exist.

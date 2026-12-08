@@ -317,6 +317,16 @@ impl Core {
         )
     }
 
+    /// Retrieves the local file path of a given video URL (if it is archived).
+    pub async fn get_video_path(&self, url: &str) -> Result<Option<PathBuf>> {
+        let ctx = self.create_short_task_context();
+        run_short_task!(
+            self,
+            "get_video_path",
+            self.task_handler.get_video_path(ctx, url)
+        )
+    }
+
     // ========================= long tasks =========================
 
     /// Starts a long-running task: registers it with the task manager, then

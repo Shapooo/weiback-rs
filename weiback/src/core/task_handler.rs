@@ -8,6 +8,7 @@
 //! - Cleaning up redundant media or invalid avatars.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -127,12 +128,21 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
     /// * `url` - The video URL.
     #[tracing::instrument(skip(self, ctx), fields(video_url = %url), level = "info")]
     pub async fn get_video_blob(&self, ctx: Arc<TaskContext>, url: &str) -> Result<Option<Bytes>> {
-        let url = Url::parse(url).map_err(|e| {
-            error!("Failed to parse video URL: {}", e);
-            Error::FormatError(format!("Invalid video URL: {}", url))
-        })?;
+        let url = parse_video_url(url)?;
         self.storage
             .get_video_blob(&ctx.storage_paths(), &url)
+            .await
+    }
+
+    /// 视频在本地的绝对路径（播放器用，避免把整段字节搬进内存）。
+    pub async fn get_video_path(
+        &self,
+        ctx: Arc<TaskContext>,
+        url: &str,
+    ) -> Result<Option<PathBuf>> {
+        let url = parse_video_url(url)?;
+        self.storage
+            .get_video_path(&ctx.storage_paths(), &url)
             .await
     }
 
@@ -1019,6 +1029,14 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         Ok(false)
     }
+}
+
+/// 解析视频 URL，统一错误话术。
+fn parse_video_url(url: &str) -> Result<Url> {
+    Url::parse(url).map_err(|e| {
+        error!("Failed to parse video URL: {}", e);
+        Error::FormatError(format!("Invalid video URL: {}", url))
+    })
 }
 
 #[cfg(test)]

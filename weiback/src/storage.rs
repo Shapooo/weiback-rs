@@ -304,6 +304,11 @@ pub trait Storage: Send + Sync + Clone + 'static {
     /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the video.
     async fn video_saved(&self, paths: &StoragePaths, url: &Url) -> Result<bool>;
+
+    /// 视频在本地磁盘上的绝对路径；无数据库记录或文件缺失时为 `None`。
+    ///
+    /// 播放器走这条路：把路径交给解码器直接读文件，而不是先 `get_video_blob`。
+    async fn get_video_path(&self, paths: &StoragePaths, url: &Url) -> Result<Option<PathBuf>>;
 }
 
 /// The default implementation of the `Storage` trait.
@@ -549,6 +554,15 @@ impl Storage for StorageImpl {
             .await
             .inspect_err(|e| {
                 error!("save_video(url={}) failed: {e}", video.meta.url());
+            })
+    }
+
+    async fn get_video_path(&self, paths: &StoragePaths, url: &Url) -> Result<Option<PathBuf>> {
+        self.video_storage
+            .get_video_absolute_path(&paths.videos, &self.db_pool, url)
+            .await
+            .inspect_err(|e| {
+                error!("get_video_path(url={}) failed: {e}", url);
             })
     }
 

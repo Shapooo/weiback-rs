@@ -23,11 +23,14 @@ use crate::emoji_map::EmojiMap;
 use crate::error::Result;
 use crate::media_downloader::MediaDownloader;
 use crate::media_failure::MediaSpec;
-use crate::models::{PicInfoType, Picture, PictureDefinition, PictureMeta, Post, VideoMeta};
+use crate::models::{
+    MixMediaInfoItem, PicInfoItem, PicInfoType, Picture, PictureDefinition, PictureMeta, Post,
+    VideoMeta,
+};
 use crate::storage::Storage;
 use crate::utils::{
     extract_all_pic_metas, extract_emojis_from_text, extract_inline_pic_ids,
-    extract_standalone_images, extract_standalone_pic_ids, pic_url_to_id,
+    extract_standalone_images, extract_standalone_pic_ids, livephoto_video_url, pic_url_to_id,
 };
 
 /// A processor that handles media downloading and post data enrichment.
@@ -54,7 +57,11 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         })
     }
 
-    /// Checks if any image associated with a post (standalone or inline) is missing locally.
+    /// Checks if any image **or livephoto video** associated with a post is missing locally.
+    ///
+    /// 视频必须一起查：调用方（`TaskHandler`）据此决定要不要重新抓这条帖子。
+    /// 只看图片的话，视频下载失败/文件被删永远不会被补全任务发现 ——
+    /// 表现就是“帖子在库里、封面也有，但点开播不了”。
     pub async fn is_any_image_missing(&self, ctx: Arc<TaskContext>, post: &Post) -> Result<bool> {
         let mut all_ids = extract_standalone_pic_ids(post);
         all_ids.extend(extract_inline_pic_ids(post));
@@ -77,6 +84,12 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
                 }
             }
             if !found {
+                return Ok(true);
+            }
+        }
+
+        for url in livephoto_video_urls_of(post) {
+            if !self.storage.video_saved(&ctx.storage_paths(), &url).await? {
                 return Ok(true);
             }
         }
@@ -301,19 +314,49 @@ fn is_valid_post(post: &Post) -> bool {
             .unwrap_or(true))
 }
 
+/// 一条帖子里所有图片信息（`pic_infos` + `mix_media_info` 的图片项）。
+///
+/// 只扫 `pic_infos` 会漏掉混合媒体帖里的 livephoto —— 那些图片在
+/// `mix_media_info.items[].data` 里，展示侧（`extract_standalone_images`）早就认了，
+/// 下载侧却一直没认，于是这些视频从来没落过盘。
+fn pic_infos_of(post: &Post) -> impl Iterator<Item = &PicInfoItem> {
+    let standalone = post.pic_infos.iter().flat_map(|m| m.values());
+    let mixed = post
+        .mix_media_info
+        .iter()
+        .flat_map(|m| m.items.iter())
+        .filter_map(|item| match item {
+            MixMediaInfoItem::Pic { data, .. } => Some(data.as_ref()),
+            MixMediaInfoItem::Video { .. } => None,
+        });
+    standalone.chain(mixed)
+}
+
+/// 一条帖子（含其转发原帖）里所有 livephoto 视频 URL，已去重。
+fn livephoto_video_urls_of(post: &Post) -> Vec<Url> {
+    let mut seen = HashSet::new();
+    post_and_retweeted(post)
+        .flat_map(pic_infos_of)
+        .filter(|info| matches!(info.r#type, PicInfoType::Livephoto))
+        .filter_map(livephoto_video_url)
+        .filter(|url| seen.insert((*url).clone()))
+        .cloned()
+        .collect()
+}
+
 fn extract_livephoto_video_metas(posts: &[Post]) -> Vec<VideoMeta> {
     let mut metas = Vec::new();
     let mut seen_urls = HashSet::new();
 
-    for post in posts.iter().flat_map(post_and_retweeted) {
-        if let Some(pic_infos) = &post.pic_infos {
-            for pic_info in pic_infos.values() {
-                if let PicInfoType::Livephoto = pic_info.r#type
-                    && let Some(video_url) = &pic_info.video
-                    && seen_urls.insert(video_url.clone())
-                {
+    for post in posts {
+        for post in post_and_retweeted(post) {
+            for url in pic_infos_of(post)
+                .filter(|info| matches!(info.r#type, PicInfoType::Livephoto))
+                .filter_map(livephoto_video_url)
+            {
+                if seen_urls.insert(url.clone()) {
                     metas.push(VideoMeta {
-                        url: video_url.clone(),
+                        url: url.clone(),
                         post_id: post.id,
                     });
                 }
@@ -325,4 +368,134 @@ fn extract_livephoto_video_metas(posts: &[Post]) -> Vec<VideoMeta> {
 
 fn post_and_retweeted(post: &Post) -> impl Iterator<Item = &Post> {
     std::iter::once(post).chain(post.retweeted_status.as_deref())
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+
+    /// 用 JSON 造 `PicInfoItem`：字段多且嵌套，手写结构体太啰嗦。
+    fn pic_info(kind: &str, video: Option<&str>, video_hd: Option<&str>) -> PicInfoItem {
+        let detail = |name: &str| {
+            serde_json::json!({
+                "url": format!("https://wx.example.com/{name}.jpg"),
+                "width": 720,
+                "height": 1280,
+            })
+        };
+        let value = serde_json::json!({
+            "bmiddle": detail("bmiddle"),
+            "large": detail("large"),
+            "largest": detail("largest"),
+            "mw2000": detail("mw2000"),
+            "original": detail("original"),
+            "thumbnail": detail("thumbnail"),
+            "pic_id": "pid",
+            "type": kind,
+            "video": video,
+            "video_hd": video_hd,
+        });
+        serde_json::from_value(value).expect("fixture 应能反序列化")
+    }
+
+    fn post(id: i64) -> Post {
+        Post {
+            id,
+            idstr: id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn count(metas: &[VideoMeta]) -> usize {
+        metas.len()
+    }
+
+    #[test]
+    fn picks_video_hd_when_video_is_absent() {
+        // 只给了 video_hd 时也必须下（展示侧一直用 `video.or(video_hd)`，
+        // 下载侧曾经只看 `video`，于是这类帖子永远没有视频文件）。
+        let mut p = post(1);
+        p.pic_infos = Some(HashMap::from([(
+            "pid".to_string(),
+            pic_info("livephoto", None, Some("https://wx.example.com/hd.mov")),
+        )]));
+
+        let metas = extract_livephoto_video_metas(&[p]);
+        assert_eq!(count(&metas), 1);
+        assert_eq!(metas[0].url.as_str(), "https://wx.example.com/hd.mov");
+        assert_eq!(metas[0].post_id, 1);
+    }
+
+    #[test]
+    fn prefers_video_over_video_hd() {
+        let mut p = post(2);
+        p.pic_infos = Some(HashMap::from([(
+            "pid".to_string(),
+            pic_info(
+                "livephoto",
+                Some("https://wx.example.com/sd.mov"),
+                Some("https://wx.example.com/hd.mov"),
+            ),
+        )]));
+
+        let metas = extract_livephoto_video_metas(&[p]);
+        assert_eq!(count(&metas), 1);
+        assert_eq!(metas[0].url.as_str(), "https://wx.example.com/sd.mov");
+    }
+
+    #[test]
+    fn picks_livephoto_from_mix_media() {
+        // 混合媒体帖的图片在 mix_media_info 里，旧实现完全没扫到。
+        let mut p = post(3);
+        p.mix_media_info = Some(crate::models::MixMediaInfo {
+            items: vec![MixMediaInfoItem::Pic {
+                id: "mixed".to_string(),
+                data: Box::new(pic_info(
+                    "livephoto",
+                    Some("https://wx.example.com/mix.mov"),
+                    None,
+                )),
+            }],
+        });
+
+        let metas = extract_livephoto_video_metas(&[p]);
+        assert_eq!(count(&metas), 1);
+        assert_eq!(metas[0].url.as_str(), "https://wx.example.com/mix.mov");
+    }
+
+    #[test]
+    fn ignores_plain_pics_and_dedupes() {
+        let mut p = post(4);
+        p.pic_infos = Some(HashMap::from([
+            ("a".to_string(), pic_info("pic", None, None)),
+            (
+                "b".to_string(),
+                pic_info("livephoto", Some("https://wx.example.com/same.mov"), None),
+            ),
+            (
+                "c".to_string(),
+                // 同一条视频被两个 pic 引用（微博会复用），只应下载一次
+                pic_info("livephoto", Some("https://wx.example.com/same.mov"), None),
+            ),
+        ]));
+
+        let metas = extract_livephoto_video_metas(&[p]);
+        assert_eq!(count(&metas), 1);
+    }
+
+    #[test]
+    fn retweeted_livephoto_is_included() {
+        let mut inner = post(6);
+        inner.pic_infos = Some(HashMap::from([(
+            "pid".to_string(),
+            pic_info("livephoto", Some("https://wx.example.com/rt.mov"), None),
+        )]));
+        let mut outer = post(5);
+        outer.retweeted_status = Some(Box::new(inner));
+
+        let metas = extract_livephoto_video_metas(&[outer]);
+        assert_eq!(count(&metas), 1);
+        // post_id 记录的是真正持有媒体的那条（原帖）
+        assert_eq!(metas[0].post_id, 6);
+    }
 }
