@@ -135,7 +135,7 @@ L0  prefs.rs / nav.rs / runtime.rs   叶子：无 crate 内依赖
       weiback（核心库）
 ```
 
-### 3.2 四条硬规则（可脚本校验，见 §5）
+### 3.2 四条硬规则（清单见 §5）
 
 - **R1 单向**：只能向下依赖；`components`/`services` 出现 `crate::app` 即违规。
 - **R2 组合根特权**：`app.rs`/`main.rs` 可以 import 任何人；别人不能 import 它。
@@ -280,7 +280,7 @@ pub const PAGES: &[PageMeta] = &[ /* 7 行 */ ];
 - `sidebar::render_sidebar(model: &SidebarModel, cx, on_nav: impl Fn(NavPage, &mut App))`，`SidebarModel { items, collapsed }` 由 `app.rs` 组装（徽标数也在这里填，它本来就该知道）。
 - → `sidebar` 不再 import `app`；新增页面从 6 处改 1 处。
 
-**验收**：`scripts/check-layers.sh`（§5）通过；`grep -rn "crate::app::" gpui-app/src/components` 为空。
+**验收**：§5 的硬约束无违规；`grep -rn "crate::app::" gpui-app/src/components` 为空。
 
 **状态：已完成。** 与方案原文的差异（都是执行时的更好选择，不是妥协）：
 
@@ -443,6 +443,23 @@ pub async fn mark_post_unfavorited(tx: &mut SqliteConnection, id: i64) -> Result
 
 **验收**：`cargo test -p weiback local_` 全绿（storage 有 4 个既有测试会跟着改签名，正好验证覆盖面）；`tools` 能 `cargo check`。
 
+**状态：1）2）已完成，3）明确不做。**
+
+落地情况：
+
+| 项 | 结果 | 备注 |
+|---|---|---|
+| `StoragePaths` | `weiback/src/storage.rs`：`{ pictures, videos }` + `From<&Config>`，**不带 `new()`**（无调用方，不留死接口） | 存储层因此不再 import `core::task::TaskContext`（只剩 `PostQuery` / `PaginatedPosts` 这类纯 DTO） |
+| 替换范围 | **10 个**方法（原文写 11，实测 `delete_post`/`save_picture`/`get_picture_path`/`delete_picture`/`delete_picture_by_url`/`get_picture_blob`/`picture_saved`/`save_video`/`get_video_blob`/`video_saved`） | `ctx.config.picture_path()` → `paths.pictures`，`video_path()` → `paths.videos` |
+| 派生入口 | `TaskContext::storage_paths()`（core → storage，单向向下） | 调用点统一 `&ctx.storage_paths()`；`Arc<TaskContext>` 不再进入存储层 |
+| 回调 | `MediaDownloader` 的 `Arc<TaskContext>` 入参**保持不变**（它还要 `task_id`/`task_manager`），回调内部自行取 `storage_paths()` | 只把"存储需要的东西"收窄，不动下载器契约 |
+| `Core` 入口 | 11 → `start_task(TaskRequest)`；元数据表 `TaskRequest::task_meta() -> (TaskType, &'static str, u64)`，原 `total()` 一并折进去（两个变体的 `1` 从未被读取） | `Core` 公开方法 28 → **18**；三个 `Invalid task request for ...` 校验分支随之消失（request 本身就是变体） |
+| `StartTask` op | `execute` 从 11 臂 `match` 变一行 `core.start_task(self.0)` | `backend/op.rs` -16 行 |
+| `tools` 后门 | **不做**（原 3） | `tools` 是随时可能删掉的迁移专用 crate，为它引入 `migration` feature + `maintenance.rs` 等于给一个临时脚手架在主 crate 里开永久门；`internals` 现状保持，等 tools 真要留下时再收 |
+| 测试改动 | storage 的 4 个测试从 `setup_task_context()`（顺便造 TaskManager）改为 `setup_paths()` | 测试不再需要"先起一个假任务"才能测存储 |
+
+行为差异：无。`Export` / `UnfavoritePosts` 的初始进度总数仍是 `0`（旧 `total()` 对这两个变体返回的 `1` 从未被读取）；实际总数由 handler 读到数据后立即 `update_progress` 覆盖。
+
 ### P4 View 内聚 + 单一真相（改动量：大）
 
 **1）`ConfigStore`：一次保存 = 一次写盘 = 失败不生效**
@@ -514,7 +531,7 @@ impl ConfigStore {
 | 落点 | `acl.rs` + `post_card` 用 `CardData` | 一致；转换发生在**建卡时**，渲染期只读扁平字段 |
 | `PostInfo` 持有 | 未提 | 卡片不再持有 `PostInfo`，预览弹窗改为克隆 `CardData`（`post_info()` → `card_data()`），否则 UI 仍要存一份 DTO |
 | 展示逻辑 | 留在 `model.rs` | `display_name` / `short_time` 随转换一起进 `acl.rs`（转换时就要用），`model.rs` 只留与 DTO 无关的计算 |
-| 守卫 | R4 单点 | `check-layers.sh` 新增致命项：`use weiback::models` 里出现 `Post`/`UrlStruct` 且不在 `acl.rs` 即失败 |
+| 守卫 | R4 单点 | 规则：`use weiback::models` 里出现 `Post`/`UrlStruct` 且不在 `acl.rs` 即为违规 |
 
 测试 +2（40 → 42）：`from_info_flattens_main_post`（最小 JSON 反序列化 `Post`，验证摊平）、
 `retweeted_is_converted_recursively`（嵌套转发、内层不带附件）；原 `short_time`/`display_name`
@@ -540,18 +557,14 @@ impl From<PostInfo> for CardData { /* 全部投影逻辑在这 */ }
 
 ---
 
-## 5. 架构守卫（把规则变成 CI）
+## 5. 架构守卫（约定）
 
-**已落地：[`scripts/check-layers.sh`](scripts/check-layers.sh)**（P1 完成时随提交加入，不再在此重复一份代码——两份清单就是两份真相）。
+结构与依赖规则本身写在 §3.2，这里只记录哪些已经可以当硬约束：
 
-脚本分两段：
+- **硬约束（当前已满足，违反即视为缺陷）**：`components` 不依赖 `crate::app`；`prefs`/`nav`/`runtime` 零 crate 内依赖；`image_loader` 与 `rich_text` 不依赖 `post_card`；`config`/`prefs` 不依赖 `components`；`thumb_disk` 不依赖 `backend`；配置错误不得包成 `InconsistentTask`；`backend/` 内不得出现 `Window`/`Notification`；命令通道必须是有界的 `mpsc::channel`（`unbounded_channel::<Envelope>` 违规，事件通道无界是有意设计）；`weiback/src/storage*` 不得出现 `TaskContext`（存储层入参是 `&StoragePaths`）。
+- **进行中**：跨组件 `read_global`（P4 未做）、UI 直接使用 `weiback::models` 的残余（`User` / `PictureDefinition`，P5 有意保留）——逐项清零后再升级为硬约束。
 
-- **致命项**（当前已满足，违反即退出码 1）：`components` 不依赖 `crate::app`；`prefs`/`nav`/`runtime` 零 crate 内依赖；`image_loader` 与 `rich_text` 不依赖 `post_card`；`config`/`prefs` 不依赖 `components`；`thumb_disk` 不依赖 `backend`；配置错误不得包成 `InconsistentTask`。
-- **待办项**（只打印计数，不失败）：跨组件 `read_global`（P4）、UI 直接使用 `weiback::models`（P5）——逐项清零后提升为致命项。
-
-P2 之后新增的两条致命项：`backend/` 内不得出现 `Window`/`Notification`；命令通道必须是 `mpsc::channel`（`unbounded_channel::<Envelope>` 违规，事件通道无界是有意设计）。
-
-这个脚本是本次重构"防回弹"的关键——否则半年后又会有人用 `Global` 把环接回去。建议直接挂进 CI 和 `cargo clippy` 那一步之前。
+这些约束靠 review 与自查维护：改到某一层时，对照 §3.2 和本节逐条确认。它们是本次重构"防回弹"的关键——否则半年后又会有人用 `Global` 把环接回去。
 
 ---
 
@@ -579,7 +592,7 @@ P0 清理 ──► P1 抽叶子/破环 ──► P2 桥接收口 ──► P3 �
 - `app.rs` 242 行 → 约 150 行（6 张表 → 1 张）
 - `settings/mod.rs` 798 行 → 3 个文件，最大 < 200 行
 - 加"一个后端操作"：3 处修改 → 1 处；加"一个页面"：6 处 → 1 处
-- 依赖环：3 → 0，且由脚本守住
+- 依赖环：3 → 0，并由 §5 的硬约束保持
 
 ---
 

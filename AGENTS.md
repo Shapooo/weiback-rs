@@ -38,19 +38,19 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 
 - `BackendOp` — one struct per backend operation (`backend/op.rs`). Each op declares its own `timeout()`, `needs_session()` and (via `StartTask`) "enqueue only" semantics. Adding an operation = adding a struct + a call site — no enum variant, no forwarding method, no dispatch arm.
 - `BackendClient` (a `Global`, `Clone`) — one entry point: `client.call(QueryPosts { query }).await`. Replies are type-erased (`Box<dyn Any + Send>`) and downcast to the op's `Output`; mismatch surfaces as `BackendError::Protocol`.
-- `StartTask(TaskRequest)` — the 11 long-running tasks collapse into this single op ("enqueue then return; progress via events").
+- `StartTask(TaskRequest)` — the 11 long-running tasks collapse into this single op ("enqueue then return; progress via events"). It calls `Core::start_task`, the only long-task entry; per-variant type/title/total live in `TaskRequest::task_meta`.
 - `actor_loop` (on the multi-thread tokio runtime from `runtime.rs`) — bounded command queue (`CMD_QUEUE`), per-op `tokio::time::timeout`, and `catch_unwind` supervision: a panic fails that one request and flips status to `BackendStatus::Crashed` instead of killing the actor. Timeouts must live here — the GPUI foreground executor has no tokio reactor.
 - Session gating — only ops whose `needs_session()` is true wait for the startup `login_with_session` restore; image/DB queries no longer queue behind it.
 - `BackendEvent` (`TaskUpdated` / `TaskError` / `DownloaderStatus` / `Status`) — pushed from listeners over an **unbounded** mpsc (events must not be dropped; producers are Core callbacks that cannot block) and pumped back to the UI thread by `ui_bridge.rs`.
 - `BackendStatus` is no longer a startup-only snapshot: `Status` events update `TaskMonitor`, and the status bar reads it (a crash shows "后端异常（需重启）").
-- `ui_bridge.rs` owns the UI policy: event pump, notifications, fade ticker, initial sync. The `backend/` tree contains no `Window`/`Notification` code — enforced by `scripts/check-layers.sh`.
+- `ui_bridge.rs` owns the UI policy: event pump, notifications, fade ticker, initial sync. The `backend/` tree contains no `Window`/`Notification` code — keep it that way.
 - `TaskErrorType` distinguishes `DownloadMedia` / `Favorite` / `Post` / `Other`, so notifications no longer report "media download failed" for a failed unfavorite.
 - **Config writes** go through `SaveConfig { core, thumb }` — core config and the `[ui]` thumb-cache triple are persisted in **one** store write ("persist first, then apply"; a failed write leaves disk, memory and `Core` untouched). `SetDarkMode` is a separate one-field update.
 
 ### Conventions
 
 - **Always run `cargo fmt --all` before committing.** The repo is formatted as a whole; PRs that skip it produce whole-file diffs on the next touch.
-- Keep the layering rules green: `scripts/check-layers.sh` (see *GPUI frontend patterns → Layers*).
+- Keep the layering rules green (see *GPUI frontend patterns → Layers*).
 - Pure logic belongs in a testable module (`state.rs` / `form.rs` / `model.rs`), not inline in `render`/`update` code.
 
 ### GPUI UI framework facts (verified, non-obvious)
@@ -111,7 +111,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 - **API layer**: `BackendClient` methods only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
 - **Close intercept**: `TaskMonitor::has_pending` (in-progress task or active/queued downloads) drives `close_guard.rs`; no file saving on exit is needed — config/session/DB are all write-through (`SetConfig`/`SetDarkMode` persist via the actor, session on login, SQLite per batch).
 - **Config**: `AppConfig { version, core, ui }` file IO lives only in `config.rs`; the runtime copy is `config::store::ConfigStore` (single writer, atomic persist, swap-on-success). The `[ui]` shape + its runtime snapshot live in `prefs.rs`. UI code never writes files directly.
-- **Layers**: enforced by `scripts/check-layers.sh` — `components` must not import `crate::app`, `prefs`/`nav`/`runtime` are leaves, `image_loader`/`rich_text` must not know `post_card`, `backend/` carries no `Window`/`Notification`, and `Post`/`UrlStruct` may only be imported by `acl.rs`. Run it before committing UI changes.
+- **Layers**: `components` must not import `crate::app`, `prefs`/`nav`/`runtime` are leaves, `image_loader`/`rich_text` must not know `post_card`, `backend/` carries no `Window`/`Notification`, `Post`/`UrlStruct` may only be imported by `acl.rs`, and `weiback/src/storage*` must not mention `TaskContext` (media ops take `&StoragePaths`). Check these before committing UI changes.
 - **Failed media page**: `views/failures.rs` reads the list through `BackendClient` (`list_failed_media` / `retry_failed_media` / `clear_failed_media`), reloads when `TaskMonitor` goes busy → idle, and drives the sidebar badge via `FailuresView::count()`.
 
 ### Data directory, config, failed-media list
