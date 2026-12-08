@@ -277,23 +277,8 @@ impl BackendOp for StartTask {
         )
     }
     async fn execute(self, core: &Core) -> WResult<()> {
-        match self.0 {
-            TaskRequest::UnfavoritePosts => core.unfavorite_posts().await,
-            TaskRequest::CleanupOutdatedAvatars => core.cleanup_outdated_avatars().await,
-            other @ TaskRequest::BackupUser(_) => core.backup_user(other).await,
-            other @ TaskRequest::BackupFavorites(_) => core.backup_favorites(other).await,
-            other @ TaskRequest::Export(_) => core.export_posts(other).await,
-            other @ TaskRequest::CleanupPictures(_) => core.cleanup_pictures(other).await,
-            other @ TaskRequest::CleanupInvalidPosts(_) => core.cleanup_invalid_posts(other).await,
-            other @ TaskRequest::RebackupPosts(_) => core.rebackup_posts(other).await,
-            other @ TaskRequest::RebackupMissingImages(_) => {
-                core.rebackup_missing_images(other).await
-            }
-            other @ TaskRequest::RetryFailedMedia(_) => core.retry_failed_media(other).await,
-            other @ TaskRequest::CleanupInvalidPictures => {
-                core.cleanup_invalid_pictures(other).await
-            }
-        }
+        // 11 个长任务在 Core 侧也只有一种语义：登记 + spawn，进度走事件。
+        core.start_task(self.0).await
     }
 }
 

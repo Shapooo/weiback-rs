@@ -319,162 +319,20 @@ impl Core {
 
     // ========================= long tasks =========================
 
-    /// Export local posts to another format (e.g., HTML).
-    pub async fn export_posts(&self, request: TaskRequest) -> Result<()> {
+    /// Starts a long-running task: registers it with the task manager, then
+    /// spawns the handler.
+    ///
+    /// Every long task has the same semantics here — "enqueue and return",
+    /// with progress and errors delivered through [`TaskManager`] events. The
+    /// per-variant description (task type, title, initial total) lives in
+    /// [`TaskRequest::task_meta`]; adding a task type no longer means adding a
+    /// method here.
+    pub async fn start_task(&self, request: TaskRequest) -> Result<()> {
         let ctx = self.create_long_task_context();
         let id = ctx.task_id.unwrap();
-        if let TaskRequest::Export(options) = request {
-            self.task_manager
-                .start_task(id, TaskType::Export, "导出帖子".into(), 0)?;
-            spawn(handle_task_request(
-                self.task_handler.clone(),
-                ctx,
-                TaskRequest::Export(options),
-            ));
-            Ok(())
-        } else {
-            Err(crate::error::Error::InconsistentTask(
-                "Invalid task request for export_posts".into(),
-            ))
-        }
-    }
-
-    /// Clean up redundant or low-resolution images.
-    pub async fn cleanup_pictures(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        if let TaskRequest::CleanupPictures(options) = request {
-            self.task_manager.start_task(
-                id,
-                TaskType::CleanupPictures,
-                "清理重复图片".into(),
-                0,
-            )?;
-            spawn(handle_task_request(
-                self.task_handler.clone(),
-                ctx,
-                TaskRequest::CleanupPictures(options),
-            ));
-            Ok(())
-        } else {
-            Err(crate::error::Error::InconsistentTask(
-                "Invalid task request for cleanup_pictures".into(),
-            ))
-        }
-    }
-
-    /// Clean up invalid or outdated avatars.
-    pub async fn cleanup_outdated_avatars(&self) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
+        let (task_type, title, total) = request.task_meta();
         self.task_manager
-            .start_task(id, TaskType::CleanupAvatars, "清理失效头像".into(), 0)?;
-        spawn(handle_task_request(
-            self.task_handler.clone(),
-            ctx,
-            TaskRequest::CleanupOutdatedAvatars,
-        ));
-        Ok(())
-    }
-
-    /// Clean up invalid posts.
-    pub async fn cleanup_invalid_posts(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        if let TaskRequest::CleanupInvalidPosts(options) = request {
-            self.task_manager.start_task(
-                id,
-                TaskType::CleanupInvalidPosts,
-                "清理失效帖子".into(),
-                0,
-            )?;
-            spawn(handle_task_request(
-                self.task_handler.clone(),
-                ctx,
-                TaskRequest::CleanupInvalidPosts(options),
-            ));
-            Ok(())
-        } else {
-            Err(crate::error::Error::InconsistentTask(
-                "Invalid task request for cleanup_invalid_posts".into(),
-            ))
-        }
-    }
-
-    /// Starts a long-running task to backup a user's posts.
-    pub async fn backup_user(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = request.total() as u64;
-        self.task_manager
-            .start_task(id, TaskType::BackupUser, "备份用户微博".into(), total)?;
-        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
-        Ok(())
-    }
-
-    /// Starts a long-running task to backup the current user's favorites.
-    pub async fn backup_favorites(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = request.total() as u64;
-        self.task_manager
-            .start_task(id, TaskType::BackupFavorites, "备份收藏".into(), total)?;
-        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
-        Ok(())
-    }
-
-    /// Starts a long-running task to unfavorite posts that are in the local database.
-    pub async fn unfavorite_posts(&self) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = 0; // Will be updated later in task_handler
-        self.task_manager
-            .start_task(id, TaskType::UnfavoritePosts, "取消收藏".into(), total)?;
-        spawn(handle_task_request(
-            self.task_handler.clone(),
-            ctx,
-            TaskRequest::UnfavoritePosts,
-        ));
-        Ok(())
-    }
-
-    /// Starts a long-running task to re-backup posts.
-    pub async fn rebackup_posts(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = 0; // Will be updated in task_handler
-        self.task_manager
-            .start_task(id, TaskType::RebackupPosts, "批量重新备份".into(), total)?;
-        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
-        Ok(())
-    }
-
-    /// Starts a long-running task to re-backup posts with missing images.
-    pub async fn rebackup_missing_images(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = 0; // Will be updated in task_handler
-        self.task_manager.start_task(
-            id,
-            TaskType::RebackupMissingImages,
-            "重新备份缺失图片".into(),
-            total,
-        )?;
-        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
-        Ok(())
-    }
-
-    /// Starts a long-running task that retries media from the failed-media list.
-    pub async fn retry_failed_media(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = 0; // Known once the list is read in the task handler
-        self.task_manager.start_task(
-            id,
-            TaskType::RetryFailedMedia,
-            "重试失败资源".into(),
-            total,
-        )?;
+            .start_task(id, task_type, title.into(), total)?;
         spawn(handle_task_request(self.task_handler.clone(), ctx, request));
         Ok(())
     }
@@ -491,21 +349,6 @@ impl Core {
     pub async fn clear_failed_media(&self, urls: Option<Vec<String>>) -> Result<usize> {
         let ctx = self.create_short_task_context();
         self.task_handler.clear_failed_media(&ctx, urls).await
-    }
-
-    /// Starts a long-running task to clean up invalid pictures.
-    pub async fn cleanup_invalid_pictures(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
-        let id = ctx.task_id.unwrap();
-        let total = 0; // Will be updated in task_handler
-        self.task_manager.start_task(
-            id,
-            TaskType::CleanupInvalidPictures,
-            "清理失效图片".into(),
-            total,
-        )?;
-        spawn(handle_task_request(self.task_handler.clone(), ctx, request));
-        Ok(())
     }
 
     // ========================= context creators =========================

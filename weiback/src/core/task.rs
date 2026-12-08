@@ -12,8 +12,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
-use super::task_manager::TaskManager;
-use crate::{api::ContainerType, config::Config, models::Post};
+use super::task_manager::{TaskManager, TaskType};
+use crate::{api::ContainerType, config::Config, models::Post, storage::StoragePaths};
 
 /// Context shared across a single task's execution.
 #[derive(Debug)]
@@ -24,6 +24,16 @@ pub struct TaskContext {
     pub config: Config,
     /// Reference to the manager for progress and status reporting.
     pub task_manager: Arc<TaskManager>,
+}
+
+impl TaskContext {
+    /// The media roots derived from this task's config snapshot.
+    ///
+    /// This is the only thing the storage layer needs from the task system:
+    /// one value, derived once, instead of the whole `TaskContext`.
+    pub fn storage_paths(&self) -> StoragePaths {
+        StoragePaths::from(&self.config)
+    }
 }
 
 /// Represents a request to perform a specific application task.
@@ -54,19 +64,42 @@ pub enum TaskRequest {
 }
 
 impl TaskRequest {
-    pub fn total(&self) -> u32 {
+    /// The manager-facing metadata of this request: task type, user-visible
+    /// title and the initial progress total.
+    ///
+    /// This is the *only* place a task type is described. Adding a variant means
+    /// adding one row here; `Core` no longer needs a per-variant launcher.
+    ///
+    /// The initial total is the page count for paginated backups and `0` for
+    /// everything else, whose real total is only known once the handler has
+    /// looked at the database.
+    pub fn task_meta(&self) -> (TaskType, &'static str, u64) {
         match self {
-            TaskRequest::BackupFavorites(options) => options.num_pages,
-            TaskRequest::BackupUser(options) => options.num_pages,
-            TaskRequest::UnfavoritePosts => 1,
-            TaskRequest::Export(_) => 1,
-            TaskRequest::CleanupPictures(_) => 0,
-            TaskRequest::CleanupOutdatedAvatars => 0,
-            TaskRequest::CleanupInvalidPosts(_) => 0,
-            TaskRequest::RebackupPosts(_) => 0,
-            TaskRequest::RebackupMissingImages(_) => 0,
-            TaskRequest::CleanupInvalidPictures => 0,
-            TaskRequest::RetryFailedMedia(_) => 0,
+            TaskRequest::BackupFavorites(options) => (
+                TaskType::BackupFavorites,
+                "备份收藏",
+                options.num_pages as u64,
+            ),
+            TaskRequest::BackupUser(options) => (
+                TaskType::BackupUser,
+                "备份用户微博",
+                options.num_pages as u64,
+            ),
+            TaskRequest::UnfavoritePosts => (TaskType::UnfavoritePosts, "取消收藏", 0),
+            TaskRequest::Export(_) => (TaskType::Export, "导出帖子", 0),
+            TaskRequest::CleanupPictures(_) => (TaskType::CleanupPictures, "清理重复图片", 0),
+            TaskRequest::CleanupOutdatedAvatars => (TaskType::CleanupAvatars, "清理失效头像", 0),
+            TaskRequest::CleanupInvalidPosts(_) => {
+                (TaskType::CleanupInvalidPosts, "清理失效帖子", 0)
+            }
+            TaskRequest::RebackupPosts(_) => (TaskType::RebackupPosts, "批量重新备份", 0),
+            TaskRequest::RebackupMissingImages(_) => {
+                (TaskType::RebackupMissingImages, "重新备份缺失图片", 0)
+            }
+            TaskRequest::CleanupInvalidPictures => {
+                (TaskType::CleanupInvalidPictures, "清理失效图片", 0)
+            }
+            TaskRequest::RetryFailedMedia(_) => (TaskType::RetryFailedMedia, "重试失败资源", 0),
         }
     }
 }

@@ -111,7 +111,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         for info in infos {
             if let Some(blob) = self
                 .storage
-                .get_picture_blob(ctx.clone(), info.meta.url())
+                .get_picture_blob(&ctx.storage_paths(), info.meta.url())
                 .await?
             {
                 return Ok(Some(blob));
@@ -131,7 +131,9 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             error!("Failed to parse video URL: {}", e);
             Error::FormatError(format!("Invalid video URL: {}", url))
         })?;
-        self.storage.get_video_blob(ctx, &url).await
+        self.storage
+            .get_video_blob(&ctx.storage_paths(), &url)
+            .await
     }
 
     /// Persists user information to the database and downloads their high-definition avatar.
@@ -145,7 +147,11 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         let avatar_url = user.avatar_hd.clone();
 
-        if self.storage.picture_saved(ctx.clone(), &avatar_url).await? {
+        if self
+            .storage
+            .picture_saved(&ctx.storage_paths(), &avatar_url)
+            .await?
+        {
             return Ok(());
         }
         let user_id = user.id;
@@ -161,7 +167,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                         meta: pic_meta,
                         blob,
                     };
-                    storage.save_picture(ctx, &pic).await?;
+                    storage.save_picture(&ctx.storage_paths(), &pic).await?;
                     Ok(())
                 })
             },
@@ -452,7 +458,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         options: DeletePostOptions,
     ) -> Result<()> {
         self.storage
-            .delete_post(ctx, options.id, options.deep)
+            .delete_post(&ctx.storage_paths(), options.id, options.deep)
             .await
     }
 
@@ -549,7 +555,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             for pic in pictures.into_iter().skip(1) {
                 if let Err(e) = self
                     .storage
-                    .delete_picture(ctx.clone(), pic.meta.url())
+                    .delete_picture(&ctx.storage_paths(), pic.meta.url())
                     .await
                 {
                     ctx.task_manager.report_task_error(TaskError {
@@ -602,7 +608,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                         info!("Deleting invalid avatar: {} for user {}", pic_id, user_id);
                         if let Err(e) = self
                             .storage
-                            .delete_picture(ctx.clone(), info.meta.url())
+                            .delete_picture(&ctx.storage_paths(), info.meta.url())
                             .await
                         {
                             ctx.task_manager.report_task_error(TaskError {
@@ -649,7 +655,11 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         let mut processed: u64 = 0;
         for id in ids {
-            if let Err(e) = self.storage.delete_post(ctx.clone(), id, true).await {
+            if let Err(e) = self
+                .storage
+                .delete_post(&ctx.storage_paths(), id, true)
+                .await
+            {
                 ctx.task_manager.report_task_error(TaskError {
                     error_type: TaskErrorType::Post(format!("delete post {}", id)),
                     message: e.to_string(),
@@ -856,8 +866,16 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         // The file may already be on disk (saved earlier, list never cleaned up):
         // count that as recovered instead of downloading it again.
         let already_saved = match &spec {
-            MediaSpec::Picture(meta) => self.storage.picture_saved(ctx.clone(), meta.url()).await,
-            MediaSpec::Video(meta) => self.storage.video_saved(ctx.clone(), meta.url()).await,
+            MediaSpec::Picture(meta) => {
+                self.storage
+                    .picture_saved(&ctx.storage_paths(), meta.url())
+                    .await
+            }
+            MediaSpec::Video(meta) => {
+                self.storage
+                    .video_saved(&ctx.storage_paths(), meta.url())
+                    .await
+            }
         };
         if already_saved.unwrap_or(false) {
             let _ = store.remove(&entry.url).await;
@@ -873,10 +891,14 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                 Box::pin(async move {
                     match save_spec {
                         MediaSpec::Picture(meta) => {
-                            storage.save_picture(ctx, &Picture { meta, blob }).await
+                            storage
+                                .save_picture(&ctx.storage_paths(), &Picture { meta, blob })
+                                .await
                         }
                         MediaSpec::Video(meta) => {
-                            storage.save_video(ctx, &Video { meta, blob }).await
+                            storage
+                                .save_video(&ctx.storage_paths(), &Video { meta, blob })
+                                .await
                         }
                     }
                 })
@@ -988,7 +1010,9 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             };
             info!("Image is {}: {}", reason, file_path.display());
 
-            self.storage.delete_picture_by_url(ctx, url).await?;
+            self.storage
+                .delete_picture_by_url(&ctx.storage_paths(), url)
+                .await?;
 
             return Ok(true);
         }

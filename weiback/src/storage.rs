@@ -12,7 +12,6 @@ pub mod video_storage;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -26,7 +25,8 @@ use sqlx::SqlitePool;
 use tracing::{debug, error, info, warn};
 use url::Url;
 
-use crate::core::task::{PaginatedPosts, PostQuery, TaskContext};
+use crate::config::Config;
+use crate::core::task::{PaginatedPosts, PostQuery};
 use crate::models::{Picture, PictureMeta, Post, User, Video};
 use crate::utils::pic_url_to_db_key;
 use crate::{
@@ -44,6 +44,29 @@ pub struct PictureInfo {
     pub meta: PictureMeta,
     /// The relative path to the picture file on the file system.
     pub path: PathBuf,
+}
+
+/// The file-system roots that media operations write to.
+///
+/// The storage layer needs exactly two paths — where pictures and where videos
+/// live. It does not need the task system, the task id, or the whole [`Config`];
+/// those live in `task_handler`. Handing over a narrow `StoragePaths` keeps
+/// `storage` from depending on `core::task` at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoragePaths {
+    /// Root directory for picture files.
+    pub pictures: PathBuf,
+    /// Root directory for video files.
+    pub videos: PathBuf,
+}
+
+impl From<&Config> for StoragePaths {
+    fn from(config: &Config) -> Self {
+        Self {
+            pictures: config.picture_path(),
+            videos: config.video_path(),
+        }
+    }
 }
 
 /// A trait defining the operations for storing and retrieving application data.
@@ -133,7 +156,7 @@ pub trait Storage: Send + Sync + Clone + 'static {
     /// Deletes a post and all its associated media.
     ///
     /// # Arguments
-    /// * `ctx` - The task context containing configuration (like storage paths).
+    /// * `paths` - Roots of the picture/video directories.
     /// * `id` - The ID of the post to delete.
     /// * `deep` - If true, performs deep delete (see below). If false, performs shallow delete.
     ///
@@ -144,7 +167,7 @@ pub trait Storage: Send + Sync + Clone + 'static {
     /// Shallow delete semantics:
     /// - If the post has children (is being retweeted), only removes it from favorited_posts.
     /// - If the post has no children, deletes only the post itself.
-    async fn delete_post(&self, ctx: Arc<TaskContext>, id: i64, deep: bool) -> Result<()>;
+    async fn delete_post(&self, paths: &StoragePaths, id: i64, deep: bool) -> Result<()>;
 
     /// Retrieves IDs of posts that are invalid (e.g., uid is NULL).
     ///
@@ -156,19 +179,19 @@ pub trait Storage: Send + Sync + Clone + 'static {
     /// Saves a picture's content to the file system and its metadata to the database.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `picture` - The picture model containing metadata and binary data.
-    async fn save_picture(&self, ctx: Arc<TaskContext>, picture: &Picture) -> Result<()>;
+    async fn save_picture(&self, paths: &StoragePaths, picture: &Picture) -> Result<()>;
 
     /// Retrieves the absolute file system path for a given picture URL.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the picture.
     ///
     /// # Returns
     /// A `Result` containing an `Option<PathBuf>`.
-    async fn get_picture_path(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<PathBuf>>;
+    async fn get_picture_path(&self, paths: &StoragePaths, url: &Url) -> Result<Option<PathBuf>>;
 
     /// Retrieves information for all pictures attached to a specific post.
     ///
@@ -224,66 +247,63 @@ pub trait Storage: Send + Sync + Clone + 'static {
     /// Deletes a specific picture from both the file system and the database.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the picture to delete.
-    async fn delete_picture(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()>;
+    async fn delete_picture(&self, paths: &StoragePaths, url: &Url) -> Result<()>;
 
     /// Deletes a specific picture by URL from both the file system and the database.
-    /// This is a simplified version that takes ctx directly.
+    /// This is a simplified version that takes the paths directly.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the picture to delete.
-    async fn delete_picture_by_url(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()>;
+    async fn delete_picture_by_url(&self, paths: &StoragePaths, url: &Url) -> Result<()>;
 
     /// Retrieves the binary content (blob) of a picture from the storage.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the picture.
     ///
     /// # Returns
     /// A `Result` containing an `Option<Bytes>`.
     async fn get_picture_blob(
         &self,
-        ctx: Arc<TaskContext>,
+        paths: &StoragePaths,
         url: &Url,
     ) -> Result<Option<bytes::Bytes>>;
 
     /// Checks if a picture is already saved in the storage.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the picture.
-    async fn picture_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool>;
+    async fn picture_saved(&self, paths: &StoragePaths, url: &Url) -> Result<bool>;
 
     /// Saves a video's content to the file system and its metadata to the database.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `video` - The video model.
-    async fn save_video(&self, ctx: Arc<TaskContext>, video: &Video) -> Result<()>;
+    async fn save_video(&self, paths: &StoragePaths, video: &Video) -> Result<()>;
 
     /// Retrieves the binary content (blob) of a video from the storage.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the video.
     ///
     /// # Returns
     /// A `Result` containing an `Option<Bytes>`.
-    async fn get_video_blob(
-        &self,
-        ctx: Arc<TaskContext>,
-        url: &Url,
-    ) -> Result<Option<bytes::Bytes>>;
+    async fn get_video_blob(&self, paths: &StoragePaths, url: &Url)
+    -> Result<Option<bytes::Bytes>>;
 
     /// Checks if a video is already saved in the storage.
     ///
     /// # Arguments
-    /// * `ctx` - The task context.
+    /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the video.
-    async fn video_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool>;
+    async fn video_saved(&self, paths: &StoragePaths, url: &Url) -> Result<bool>;
 }
 
 /// The default implementation of the `Storage` trait.
@@ -487,68 +507,68 @@ impl Storage for StorageImpl {
             })
     }
 
-    async fn get_picture_blob(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<Bytes>> {
+    async fn get_picture_blob(&self, paths: &StoragePaths, url: &Url) -> Result<Option<Bytes>> {
         self.pic_storage
-            .get_picture_blob(&ctx.config.picture_path(), &self.db_pool, url)
+            .get_picture_blob(&paths.pictures, &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("get_picture_blob(url={}) failed: {e}", url);
             })
     }
 
-    async fn save_picture(&self, ctx: Arc<TaskContext>, picture: &Picture) -> Result<()> {
+    async fn save_picture(&self, paths: &StoragePaths, picture: &Picture) -> Result<()> {
         self.pic_storage
-            .save_picture(&ctx.config.picture_path(), &self.db_pool, picture)
+            .save_picture(&paths.pictures, &self.db_pool, picture)
             .await
             .inspect_err(|e| {
                 error!("save_picture(url={}) failed: {e}", picture.meta.url());
             })
     }
 
-    async fn picture_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool> {
+    async fn picture_saved(&self, paths: &StoragePaths, url: &Url) -> Result<bool> {
         self.pic_storage
-            .picture_saved(&ctx.config.picture_path(), &self.db_pool, url)
+            .picture_saved(&paths.pictures, &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("picture_saved(url={}) failed: {e}", url);
             })
     }
 
-    async fn get_video_blob(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<Bytes>> {
+    async fn get_video_blob(&self, paths: &StoragePaths, url: &Url) -> Result<Option<Bytes>> {
         self.video_storage
-            .get_video_blob(&ctx.config.video_path(), &self.db_pool, url)
+            .get_video_blob(&paths.videos, &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("get_video_blob(url={}) failed: {e}", url);
             })
     }
 
-    async fn save_video(&self, ctx: Arc<TaskContext>, video: &Video) -> Result<()> {
+    async fn save_video(&self, paths: &StoragePaths, video: &Video) -> Result<()> {
         self.video_storage
-            .save_video(&ctx.config.video_path(), &self.db_pool, video)
+            .save_video(&paths.videos, &self.db_pool, video)
             .await
             .inspect_err(|e| {
                 error!("save_video(url={}) failed: {e}", video.meta.url());
             })
     }
 
-    async fn video_saved(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<bool> {
+    async fn video_saved(&self, paths: &StoragePaths, url: &Url) -> Result<bool> {
         self.video_storage
-            .video_saved(&ctx.config.video_path(), &self.db_pool, url)
+            .video_saved(&paths.videos, &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("video_saved(url={}) failed: {e}", url);
             })
     }
 
-    async fn get_picture_path(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<Option<PathBuf>> {
+    async fn get_picture_path(&self, paths: &StoragePaths, url: &Url) -> Result<Option<PathBuf>> {
         let url = &pic_url_to_db_key(url);
         let path = picture::get_picture_path(&self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("get_picture_path(url={}) failed: {e}", url);
             })?;
-        Ok(path.map(|p| ctx.config.picture_path().join(p)))
+        Ok(path.map(|p| paths.pictures.join(p)))
     }
 
     async fn get_attached_infos(&self, post_id: i64) -> Result<Vec<PictureInfo>> {
@@ -655,17 +675,17 @@ impl Storage for StorageImpl {
             })
     }
 
-    async fn delete_picture(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()> {
+    async fn delete_picture(&self, paths: &StoragePaths, url: &Url) -> Result<()> {
         self.pic_storage
-            .delete_picture(&ctx.config.picture_path(), &self.db_pool, url)
+            .delete_picture(&paths.pictures, &self.db_pool, url)
             .await
             .inspect_err(|e| {
                 error!("delete_picture(url={}) failed: {e}", url);
             })
     }
 
-    async fn delete_picture_by_url(&self, ctx: Arc<TaskContext>, url: &Url) -> Result<()> {
-        let picture_path = ctx.config.picture_path();
+    async fn delete_picture_by_url(&self, paths: &StoragePaths, url: &Url) -> Result<()> {
+        let picture_path = paths.pictures.clone();
         // Get the relative path from database
         if let Some(relative_path) = picture::get_picture_path(&self.db_pool, url)
             .await
@@ -688,9 +708,9 @@ impl Storage for StorageImpl {
             })
     }
 
-    async fn delete_post(&self, ctx: Arc<TaskContext>, id: i64, deep: bool) -> Result<()> {
-        let picture_path = ctx.config.picture_path();
-        let video_path = ctx.config.video_path();
+    async fn delete_post(&self, paths: &StoragePaths, id: i64, deep: bool) -> Result<()> {
+        let picture_path = paths.pictures.clone();
+        let video_path = paths.videos.clone();
 
         let Some(post) = post::get_post(&self.db_pool, id).await.inspect_err(|e| {
             error!("delete_post(id={}, deep={}) get_post failed: {e}", id, deep);
@@ -812,7 +832,6 @@ mod local_tests {
     use crate::{
         api::{favorites::FavoritesSucc, profile_statuses::ProfileStatusesSucc},
         config::Config,
-        core::task_manager::{TaskManager, TaskType},
         models::{PictureDefinition, Post, VideoMeta},
     };
 
@@ -852,25 +871,13 @@ mod local_tests {
         favs
     }
 
-    async fn setup_task_context() -> (Arc<TaskContext>, TempDir) {
+    fn setup_paths() -> (StoragePaths, TempDir) {
         let temp_dir = TempDir::new().unwrap();
-
         let config = Config {
             data_dir: temp_dir.path().to_path_buf(),
             ..Default::default()
         };
-
-        let task_manager = Arc::new(TaskManager::new());
-        task_manager
-            .start_task(0, TaskType::Export, "test".into(), 0)
-            .unwrap();
-
-        let ctx = Arc::new(TaskContext {
-            task_id: Some(0),
-            config,
-            task_manager,
-        });
-        (ctx, temp_dir)
+        (StoragePaths::from(&config), temp_dir)
     }
 
     fn create_test_picture(post_id: i64, name: &str) -> Picture {
@@ -1114,7 +1121,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_media_and_delete_post() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await; // _temp_dir keeps the dir alive
+        let (paths, _temp_dir) = setup_paths(); // _temp_dir keeps the dir alive
 
         let mut posts = create_test_posts().await;
         let post = posts.remove(0);
@@ -1124,40 +1131,35 @@ mod local_tests {
         let video = create_test_video(post.id);
 
         // Test save_picture and picture_saved
-        storage.save_picture(ctx.clone(), &picture).await.unwrap();
+        storage.save_picture(&paths, &picture).await.unwrap();
         assert!(
             storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
 
         // Test save_video and video_saved
-        storage.save_video(ctx.clone(), &video).await.unwrap();
-        assert!(
-            storage
-                .video_saved(ctx.clone(), video.meta.url())
-                .await
-                .unwrap()
-        );
+        storage.save_video(&paths, &video).await.unwrap();
+        assert!(storage.video_saved(&paths, video.meta.url()).await.unwrap());
 
         // Test get_picture_blob
         let blob = storage
-            .get_picture_blob(ctx.clone(), picture.meta.url())
+            .get_picture_blob(&paths, picture.meta.url())
             .await
             .unwrap();
         assert_eq!(blob.as_deref(), Some(&b"test_image_data"[..]));
 
         // Test get_video_blob
         let blob = storage
-            .get_video_blob(ctx.clone(), video.meta.url())
+            .get_video_blob(&paths, video.meta.url())
             .await
             .unwrap();
         assert_eq!(blob.as_deref(), Some(&b"test_video_data"[..]));
 
         // Test get_picture_path
         let path = storage
-            .get_picture_path(ctx.clone(), picture.meta.url())
+            .get_picture_path(&paths, picture.meta.url())
             .await
             .unwrap();
         assert!(path.is_some());
@@ -1169,31 +1171,23 @@ mod local_tests {
         assert_eq!(infos[0].meta.url(), picture.meta.url());
 
         // Test delete_post
-        storage
-            .delete_post(ctx.clone(), post.id, true)
-            .await
-            .unwrap();
+        storage.delete_post(&paths, post.id, true).await.unwrap();
         assert!(storage.get_post(post.id).await.unwrap().is_none());
         // Check if picture is also deleted
         assert!(
             !storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
         // Check if video is also deleted
-        assert!(
-            !storage
-                .video_saved(ctx.clone(), video.meta.url())
-                .await
-                .unwrap()
-        );
+        assert!(!storage.video_saved(&paths, video.meta.url()).await.unwrap());
     }
 
     #[tokio::test]
     async fn test_picture_queries_and_delete() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
         let users = create_test_users().await;
         let user1 = users.first().unwrap();
         storage.save_user(user1).await.unwrap();
@@ -1206,10 +1200,7 @@ mod local_tests {
             },
             blob: Bytes::from_static(b"avatar_data"),
         };
-        storage
-            .save_picture(ctx.clone(), &avatar_pic)
-            .await
-            .unwrap();
+        storage.save_picture(&paths, &avatar_pic).await.unwrap();
 
         // Test get_avatar_info and get_avatar_infos
         let avatar_info = storage.get_avatar_info(user1.id).await.unwrap();
@@ -1227,10 +1218,7 @@ mod local_tests {
             },
             blob: Bytes::from_static(b"avatar_data_2"),
         };
-        storage
-            .save_picture(ctx.clone(), &avatar_pic_2)
-            .await
-            .unwrap();
+        storage.save_picture(&paths, &avatar_pic_2).await.unwrap();
         let duplicate_users = storage.get_users_with_duplicate_avatars().await.unwrap();
         assert_eq!(duplicate_users, vec![user1.id]);
 
@@ -1247,8 +1235,8 @@ mod local_tests {
             meta: PictureMeta::attached(&pic2_url, post_id, PictureDefinition::Thumbnail).unwrap(),
             blob: Bytes::from_static(b"data2"),
         };
-        storage.save_picture(ctx.clone(), &pic1).await.unwrap();
-        storage.save_picture(ctx.clone(), &pic2).await.unwrap();
+        storage.save_picture(&paths, &pic1).await.unwrap();
+        storage.save_picture(&paths, &pic2).await.unwrap();
 
         // Test get_pictures_by_id (singular id, plural results)
         let pic_infos = storage.get_pictures_by_id(&pic1_id).await.unwrap();
@@ -1267,19 +1255,19 @@ mod local_tests {
 
         // Test delete_picture
         storage
-            .delete_picture(ctx.clone(), pic1.meta.url())
+            .delete_picture(&paths, pic1.meta.url())
             .await
             .unwrap();
         assert!(
             !storage
-                .picture_saved(ctx.clone(), pic1.meta.url())
+                .picture_saved(&paths, pic1.meta.url())
                 .await
                 .unwrap()
         );
         // The other pic with the same id should still be there
         assert!(
             storage
-                .picture_saved(ctx.clone(), pic2.meta.url())
+                .picture_saved(&paths, pic2.meta.url())
                 .await
                 .unwrap()
         );
@@ -1298,7 +1286,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_get_all_pictures_multiple_batches() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Save more pictures than BATCH_SIZE (100) to test batching
         let post_id = 1002i64;
@@ -1309,7 +1297,7 @@ mod local_tests {
                 meta: PictureMeta::attached(&url, post_id, PictureDefinition::Large).unwrap(),
                 blob: Bytes::from(format!("batch_image_data_{}", i)),
             };
-            storage.save_picture(ctx.clone(), &picture).await.unwrap();
+            storage.save_picture(&paths, &picture).await.unwrap();
         }
 
         // Test get_all_pictures returns all pictures
@@ -1325,7 +1313,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_get_all_pictures_with_avatars() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Create a user with avatar
         let users = create_test_users().await;
@@ -1340,7 +1328,7 @@ mod local_tests {
             },
             blob: Bytes::from_static(b"avatar_data"),
         };
-        storage.save_picture(ctx.clone(), &avatar).await.unwrap();
+        storage.save_picture(&paths, &avatar).await.unwrap();
 
         // Save some attached pictures
         let post_id = 1003i64;
@@ -1353,7 +1341,7 @@ mod local_tests {
             .unwrap(),
             blob: Bytes::from_static(b"attached_data"),
         };
-        storage.save_picture(ctx.clone(), &pic).await.unwrap();
+        storage.save_picture(&paths, &pic).await.unwrap();
 
         // Test get_all_pictures returns both avatar and attached pictures
         let pictures: Vec<_> = storage.get_all_pictures().try_collect().await.unwrap();
@@ -1365,7 +1353,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_picture_by_url_exists() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Save a picture
         let url = "http://example.com/delete_test.jpg";
@@ -1373,26 +1361,26 @@ mod local_tests {
             meta: PictureMeta::attached(url, 9999, PictureDefinition::Large).unwrap(),
             blob: Bytes::from_static(b"test_image_data"),
         };
-        storage.save_picture(ctx.clone(), &picture).await.unwrap();
+        storage.save_picture(&paths, &picture).await.unwrap();
 
         // Verify it exists
         assert!(
             storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
 
         // Delete the picture
         storage
-            .delete_picture_by_url(ctx.clone(), picture.meta.url())
+            .delete_picture_by_url(&paths, picture.meta.url())
             .await
             .unwrap();
 
         // Verify it's deleted
         assert!(
             !storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
@@ -1401,7 +1389,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_picture_by_url_file_not_exists() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Save a picture
         let url = "http://example.com/delete_test_no_file.jpg";
@@ -1409,17 +1397,17 @@ mod local_tests {
             meta: PictureMeta::attached(url, 9998, PictureDefinition::Large).unwrap(),
             blob: Bytes::from_static(b"test_image_data"),
         };
-        storage.save_picture(ctx.clone(), &picture).await.unwrap();
+        storage.save_picture(&paths, &picture).await.unwrap();
         assert!(
             storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
 
         // Manually delete the file from filesystem (but keep database record)
         let path = storage
-            .get_picture_path(ctx.clone(), picture.meta.url())
+            .get_picture_path(&paths, picture.meta.url())
             .await
             .unwrap();
         if let Some(p) = path {
@@ -1430,14 +1418,14 @@ mod local_tests {
 
         // Delete via delete_picture_by_url (should tolerate missing file)
         storage
-            .delete_picture_by_url(ctx.clone(), picture.meta.url())
+            .delete_picture_by_url(&paths, picture.meta.url())
             .await
             .unwrap();
 
         // Verify database record is deleted
         assert!(
             !storage
-                .picture_saved(ctx.clone(), picture.meta.url())
+                .picture_saved(&paths, picture.meta.url())
                 .await
                 .unwrap()
         );
@@ -1446,16 +1434,13 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_picture_by_url_not_exists() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Try to delete a picture that doesn't exist
         let url = Url::parse("http://example.com/nonexistent.jpg").unwrap();
 
         // Should not panic, just succeed
-        storage
-            .delete_picture_by_url(ctx.clone(), &url)
-            .await
-            .unwrap();
+        storage.delete_picture_by_url(&paths, &url).await.unwrap();
     }
 
     /// Helper to create a simple post for testing.
@@ -1474,7 +1459,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_post_shallow_root_with_children() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Create a root post
         let root = make_post(100, "root post", None);
@@ -1494,10 +1479,7 @@ mod local_tests {
             .unwrap();
 
         // Shallow delete on root with children — should only unfavorite
-        storage
-            .delete_post(ctx.clone(), root.id, false)
-            .await
-            .unwrap();
+        storage.delete_post(&paths, root.id, false).await.unwrap();
 
         // Root should still exist (only unfavorited)
         assert!(storage.get_post(root.id).await.unwrap().is_some());
@@ -1509,7 +1491,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_post_shallow_leaf() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Create a root post
         let root = make_post(200, "root post", None);
@@ -1521,7 +1503,7 @@ mod local_tests {
 
         // Shallow delete on leaf (retweet) — should delete the retweet
         storage
-            .delete_post(ctx.clone(), retweet.id, false)
+            .delete_post(&paths, retweet.id, false)
             .await
             .unwrap();
 
@@ -1535,7 +1517,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_post_deep_retweet() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         // Create a root post
         let root = make_post(300, "root post", None);
@@ -1549,7 +1531,7 @@ mod local_tests {
 
         // Deep delete on retweet1 — should delete root + all retweets
         storage
-            .delete_post(ctx.clone(), retweet1.id, true)
+            .delete_post(&paths, retweet1.id, true)
             .await
             .unwrap();
 
@@ -1563,7 +1545,7 @@ mod local_tests {
     #[tokio::test]
     async fn test_delete_post_deep_root() {
         let storage = setup_storage().await;
-        let (ctx, _temp_dir) = setup_task_context().await;
+        let (paths, _temp_dir) = setup_paths();
 
         let root = make_post(400, "root post", None);
         storage.save_post(&root).await.unwrap();
@@ -1574,10 +1556,7 @@ mod local_tests {
         storage.save_post(&retweet2).await.unwrap();
 
         // Deep delete on root
-        storage
-            .delete_post(ctx.clone(), root.id, true)
-            .await
-            .unwrap();
+        storage.delete_post(&paths, root.id, true).await.unwrap();
 
         // All posts should be gone
         assert!(storage.get_post(root.id).await.unwrap().is_none());

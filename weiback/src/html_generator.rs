@@ -185,7 +185,11 @@ impl<E: EmojiUpdateApi, S: Storage> HTMLGenerator<E, S> {
         pic_meta: PictureMeta,
     ) -> Result<Option<PictureExport>> {
         let url = pic_meta.url();
-        if let Some(source_path) = self.storage.get_picture_path(ctx, url).await? {
+        if let Some(source_path) = self
+            .storage
+            .get_picture_path(&ctx.storage_paths(), url)
+            .await?
+        {
             let target_file_name = pic_url_to_filename(url).inspect_err(|e| {
                 error!("get picture filename for url {} failed: {e}", url);
             })?;

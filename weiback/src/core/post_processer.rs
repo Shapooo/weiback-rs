@@ -11,6 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use tracing::{debug, info};
 use url::Url;
@@ -68,7 +69,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             for info in infos {
                 if self
                     .storage
-                    .picture_saved(ctx.clone(), info.meta.url())
+                    .picture_saved(&ctx.storage_paths(), info.meta.url())
                     .await?
                 {
                     found = true;
@@ -208,7 +209,11 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         pic_meta: PictureMeta,
     ) -> Result<()> {
         let url = pic_meta.url().to_owned();
-        if self.storage.picture_saved(ctx.clone(), &url).await? {
+        if self
+            .storage
+            .picture_saved(&ctx.storage_paths(), &url)
+            .await?
+        {
             debug!("Picture {url} already exists in local storage, skipping download.");
             return Ok(());
         }
@@ -217,13 +222,15 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         let spec = MediaSpec::from_picture(&pic_meta);
         let storage = self.storage.clone();
         let callback = Box::new(
-            move |ctx, blob| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+            move |ctx: Arc<TaskContext>,
+                  blob: Bytes|
+                  -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
                 Box::pin(async move {
                     let pic = Picture {
                         meta: pic_meta,
                         blob,
                     };
-                    storage.save_picture(ctx, &pic).await?;
+                    storage.save_picture(&ctx.storage_paths(), &pic).await?;
                     Ok(())
                 })
             },
@@ -258,7 +265,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         video_meta: VideoMeta,
     ) -> Result<()> {
         let url = video_meta.url().to_owned();
-        if self.storage.video_saved(ctx.clone(), &url).await? {
+        if self.storage.video_saved(&ctx.storage_paths(), &url).await? {
             debug!("Video {url} already exists in local storage, skipping download.");
             return Ok(());
         }
@@ -266,13 +273,15 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         let spec = MediaSpec::Video(video_meta.clone());
         let storage = self.storage.clone();
         let callback = Box::new(
-            move |ctx, blob| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+            move |ctx: Arc<TaskContext>,
+                  blob: Bytes|
+                  -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
                 Box::pin(async move {
                     let video = crate::models::Video {
                         meta: video_meta,
                         blob,
                     };
-                    storage.save_video(ctx, &video).await?;
+                    storage.save_video(&ctx.storage_paths(), &video).await?;
                     Ok(())
                 })
             },
