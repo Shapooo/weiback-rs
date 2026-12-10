@@ -35,7 +35,11 @@ cp ffmpeg-master-latest-win64-lgpl/bin/ffmpeg.exe \
 验证：
 
 ```bash
+# 无 UI：探测 + 全片解码耗时
 cargo run -p weiback-player --example probe -- "/path/to/clip.mov"
+
+# 有 UI：gpui-kit 窗口里真的播起来（人眼验收）
+cargo run -p weiback-player --example player_window -- "/path/to/clip.mov"
 ```
 
 也可以临时用环境变量指向任意 ffmpeg（调试用）：

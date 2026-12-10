@@ -16,3 +16,11 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+# 仅供 `examples/player_window.rs`（人眼验收用的 gpui-kit 窗口）使用；
+# 仍然是 **dev** 依赖：lib 本身不链接 gpui，`cargo build/test --lib` 不受影响。
+# 代价：`cargo test -p weiback-player` 会连带编译一次 gpui（只为检查 example 能编）。
+gpui-kit = "0.7"
+image = { workspace = true }
+# 示例里打开内核自身的 debug 日志（`ffmpeg located` / 输出规格 / 解码中断），
+# 人眼验收时排障用。
+tracing-subscriber = { workspace = true }

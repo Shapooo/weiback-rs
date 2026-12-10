@@ -348,6 +348,7 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 | `src/player.rs` | 有界通道、节拍（`Clock` / `tick` / `next_deadline`）、失败快照、重播 | 中 |
 | `src/source.rs` | `FrameSource` 抽象（换实现就动这里） | 低 |
 | `examples/probe.rs` | 无 UI 验证工具 | 低 |
+| `examples/player_window.rs` | 有 UI 人眼验收：gpui-kit 单窗口播放（同时是“如何嵌入任意 UI”的参考实现）；dev 依赖，不影响 lib | 低 |
 
 上游相关（不在本 crate，但功能上线必须一起动，见 TODO P5）：
 
@@ -358,7 +359,7 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 
 ---
 
-## 9. 自己继续的三条命令
+## 9. 自己继续的四条命令
 
 ```bash
 # 1. 逻辑单测（不需要 ffmpeg 二进制）
@@ -369,4 +370,7 @@ cargo run -p weiback-player --example probe -- "/path/to/clip.mov"
 
 # 3. 用任意 ffmpeg 临时试（跳过 assets 目录）
 WEIBACK_FFMPEG=/usr/bin/ffmpeg cargo run -p weiback-player --example probe -- clip.mov
+
+# 4. 人眼验收：gpui-kit 窗口里真的播（点画面/空格 暂停，R 重播，Esc 退出）
+WEIBACK_FFMPEG=/usr/bin/ffmpeg cargo run -p weiback-player --example player_window -- clip.mov
 ```

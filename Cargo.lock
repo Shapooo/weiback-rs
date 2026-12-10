@@ -8882,9 +8882,12 @@ dependencies = [
 name = "weiback-player"
 version = "0.3.1"
 dependencies = [
+ "gpui-kit",
+ "image",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

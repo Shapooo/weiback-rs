@@ -90,6 +90,9 @@
 - [x] 关闭灯箱统一释放纹理：`LightboxView::evict_all_textures`（`explorer::close_lightbox` 调用）
 - [x] 后端通道：`BackendCommand::GetVideoPath`（替换原来占位未用的 `GetVideoBlob`）
 - [ ] **真机手工验收**（`cargo run -p gpui-app` → 打开 live 图 → 点播放）
+- [x] 人眼验收工具 `examples/player_window.rs`：只用 gpui-kit 的最小播放窗口
+      （点画面/空格 暂停·继续，R 重播，Esc 退出），不依赖 gpui-app、不碰后端：
+      `WEIBACK_FFMPEG=/usr/bin/ffmpeg cargo run -p weiback-player --example player_window -- <clip>`
 - [ ] 观察连续开关 20 次后的内存/进程（对应验收标准第 3 条）
 
 ## P5 · 上游数据一致性（已完成）
