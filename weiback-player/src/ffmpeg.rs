@@ -272,12 +272,7 @@ impl FrameSource for FfmpegSource {
         let Some(rgba) = self.read_frame()? else {
             return Ok(None);
         };
-        let frame = Frame {
-            index: self.index,
-            width: self.info.width,
-            height: self.info.height,
-            rgba,
-        };
+        let frame = Frame::new(self.index, self.info.width, self.info.height, rgba);
         self.index += 1;
         Ok(Some(frame))
     }

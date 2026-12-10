@@ -57,7 +57,7 @@ fn drain(source: &mut FfmpegSource) -> (usize, bool) {
     let mut count = 0;
     let mut sizes_ok = true;
     while let Some(frame) = source.next_frame().expect("解码不应报错") {
-        sizes_ok &= frame.rgba.len() == expected;
+        sizes_ok &= frame.rgba().len() == expected;
         count += 1;
     }
     (count, sizes_ok)
@@ -134,13 +134,13 @@ fn rewind_replays_from_frame_zero() {
 
     let mut source = FfmpegSource::open(&clip, SourceOptions::default()).unwrap();
     let first = source.next_frame().unwrap().expect("应有首帧");
-    assert_eq!(first.index, 0);
+    assert_eq!(first.index(), 0);
     let _ = source.next_frame().unwrap();
 
     source.rewind().unwrap();
     let again = source.next_frame().unwrap().expect("重播应有首帧");
-    assert_eq!(again.index, 0, "rewind 后帧序号应归零");
-    assert_eq!(again.rgba.len(), first.rgba.len());
+    assert_eq!(again.index(), 0, "rewind 后帧序号应归零");
+    assert_eq!(again.rgba().len(), first.rgba().len());
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn player_plays_to_finish_and_can_restart() {
     let played = drain_player(&mut player);
     assert!(played > 0, "应至少播出一帧");
     assert_eq!(player.state(), PlayerState::Finished);
-    assert!(player.last_error().is_none());
+    assert!(player.failure().is_none());
 
     player.restart().unwrap();
     assert_eq!(player.state(), PlayerState::Playing);
@@ -175,6 +175,39 @@ fn drain_player(player: &mut Player) -> usize {
                 assert!(Instant::now() < deadline, "播放超时");
                 std::thread::sleep(Duration::from_millis(5));
             }
+        }
+    }
+}
+
+#[test]
+fn tick_bootstraps_then_delivers_a_frame() {
+    let Some(bin) = ffmpeg() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let clip = make_clip(&bin, dir.path(), "e.mov");
+
+    let mut player = Player::open(&clip, SourceOptions::default()).unwrap();
+    assert!(player.next_deadline().is_none(), "还没起步时不该有下一拍");
+
+    assert!(
+        matches!(player.tick(Instant::now()), weiback_player::Poll::Pending),
+        "第一拍要先等一个周期"
+    );
+    let started = player.next_deadline().expect("起步后应给出下一拍");
+
+    // 按内核给的节拍走：睡到点再问，直到出帧（模拟 UI 的循环）。
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        std::thread::sleep(started.saturating_duration_since(Instant::now()));
+        match player.tick(Instant::now()) {
+            weiback_player::Poll::Frame(frame) => {
+                assert_eq!(frame.size(), (320, 240));
+                break;
+            }
+            weiback_player::Poll::Pending => {
+                assert!(Instant::now() < give_up, "等不到首帧");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            weiback_player::Poll::Finished => panic!("1 秒素材不该一帧都没有就结束"),
         }
     }
 }

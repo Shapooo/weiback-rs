@@ -18,11 +18,11 @@ use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
 use tracing::debug;
 use weiback::core::task::AttachedImage;
-use weiback_player::{Player, SourceOptions};
+use weiback_player::{Failure, FailureKind, Player, PlayerState, SourceOptions};
 
 use super::async_image::AsyncImage;
 use super::post_card::attached_id;
-use super::video_player::{PlaybackState, VideoPlayer};
+use super::video_player::VideoPlayer;
 use crate::backend::{BackendClient, GetVideoPath};
 
 /// 灯箱关闭回调（图片点击，由父视图清状态）。
@@ -175,7 +175,7 @@ impl LightboxView {
                     Ok(player) => {
                         lb.playback = Some(cx.new(|cx| VideoPlayer::new(player, cx)));
                     }
-                    Err(e) => lb.play_error = Some(playback_error_text(&e)),
+                    Err(e) => lb.play_error = Some(playback_error_text(&Failure::from(&e))),
                 }
                 cx.notify();
             })
@@ -202,25 +202,28 @@ impl LightboxView {
         let Some(player) = self.playback.clone() else {
             return;
         };
-        let (state, error) = {
+        let (state, failure) = {
             let view = player.read(cx);
-            (view.state(), view.error())
+            (view.state(), view.failure())
         };
-        if !matches!(state, PlaybackState::Finished | PlaybackState::Failed) {
+        if !matches!(state, PlayerState::Finished | PlayerState::Failed) {
             return;
         }
         self.stop_playback(window, cx);
-        if let Some(error) = error {
-            self.play_error = Some(format!("播放中断：{error}"));
+        if let Some(failure) = failure {
+            self.play_error = Some(playback_error_text(&failure));
         }
     }
 }
 
-/// 播放失败 → 给用户看的一句话。
-fn playback_error_text(err: &weiback_player::Error) -> String {
-    match err {
-        weiback_player::Error::Locate { .. } => "未找到视频解码器（安装包可能不完整）".to_string(),
-        other => format!("这个 live 图播不了：{other}"),
+/// 播放失败 → 给用户看的一句话（“打开就失败”和“播到一半失败”共用同一套分类）。
+fn playback_error_text(failure: &Failure) -> String {
+    match failure.kind() {
+        // 解码器找不到 / 起不来：都归到“装包不完整”，引导用户重装。
+        FailureKind::Locate | FailureKind::Binary => {
+            "未找到可用的视频解码器（安装包可能不完整）".to_string()
+        }
+        _ => format!("这个 live 图播不了：{}", failure.message()),
     }
 }
 

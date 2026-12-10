@@ -219,6 +219,25 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 - **代价**：可播的图上少了一个"点图关闭"的快捷方式（但 ESC 与背景点击仍在）。
 - **延伸**：卡片缩略图仍保持静态 + LIVE 角标，不参与播放（避免列表里几十个解码进程）。
 
+### D13 节拍归**内核**（`Player::tick` / `next_deadline`），UI 只负责唤醒
+
+- **背景**：v1 的节拍器在 UI 里（`gpui-app/src/components/video_player.rs` 自己维护
+  `deadline += period`，period 取自 `info().frame_period()`）。这让"换时间轴"变成
+  调用方的破坏性变更：P8 的音频主时钟、推翻 D4 改用 PTS、追帧/丢帧策略，三项都要改 UI。
+- **选择**：内核提供 `tick(now) -> Poll` 与 `next_deadline() -> Option<Instant>`。
+  UI 只做两件事：睡到 deadline、醒来问一声。**暂停 = 不再 tick**（背压即暂停，D5 不变）。
+- **代价**：内核多了约 60 行的 `Clock`（纯逻辑，单测覆盖：首拍等待、绝对时间无漂移、
+  卡顿后对齐而不是补帧风暴、重播重置）。
+- **同时收口的另外三处契约**（都是为了"换实现不动调用方"）：
+  - `Frame` 字段私有，只留 `size()` / `index()` / `rgba()` / `into_rgba()`
+    —— 换缓冲池、加行对齐、换像素格式时只改内核。
+  - `failure() -> Option<Failure>` + `FailureKind` 取代 `last_error() -> Option<String>`
+    —— "打开就失败"和"播到一半失败"共用一套分类，UI 不再匹配 `Error` 的变体形状。
+  - `Error` / `PlayerState` / `FailureKind` 加 `#[non_exhaustive]`；`lib.rs` 里加编译期
+    `Send` 断言（防止将来塞进个 `Rc` 把"后台 open 再搬回 UI 线程"的用法悄悄弄挂）。
+- **验证**：`cargo test -p weiback-player`（23 单测 + 7 集成 + 1 doc）；
+  `cargo clippy -p weiback-player -p gpui-app --all-targets -- -D warnings` 干净。
+
 ---
 
 ## 5. 踩坑清单（现象 → 原因 → 处置）
@@ -326,7 +345,7 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 | `src/cmd.rs` | 命令构造：`-nostdin` + Windows 不弹窗 | 低 |
 | `src/probe.rs` | stderr 解析：尺寸/旋转/时长 | **中高**（文本解析，改 ffmpeg 版本要回归） |
 | `src/ffmpeg.rs` | 子进程生命周期、rawvideo 读取、目标尺寸计算 | **高**（并发/进程/IO） |
-| `src/player.rs` | 有界通道、节拍语义、重播 | 中 |
+| `src/player.rs` | 有界通道、节拍（`Clock` / `tick` / `next_deadline`）、失败快照、重播 | 中 |
 | `src/source.rs` | `FrameSource` 抽象（换实现就动这里） | 低 |
 | `examples/probe.rs` | 无 UI 验证工具 | 低 |
 

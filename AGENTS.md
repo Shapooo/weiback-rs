@@ -10,7 +10,7 @@ The GPUI native frontend (`gpui-app`, binary `weiback-gpui`) is the sole fronten
 
 ## Build Commands
 
-### Rust workspace (members: `weiback`, `tools`, `gpui-app`)
+### Rust workspace (members: `weiback`, `weiback-player`, `tools`, `gpui-app`)
 ```bash
 cargo fmt --all                 # 提交前必跑，见下方 Conventions
 cargo build
@@ -29,6 +29,9 @@ cargo run -p gpui-app
 
 ### Workspace members
 - `weiback` — Core Rust library (the engine, UI-agnostic)
+- `weiback-player` — livephoto 播放内核（ffmpeg 子进程 → RGBA 帧流）。**不依赖 gpui/tokio**：
+  节拍（`Player::tick`/`next_deadline`）、帧所有权（`Frame::into_rgba`）、失败分类
+  （`Failure`/`FailureKind`）都在 crate 内定死，换解码/时间轴实现不改调用方。见 `weiback-player/NOTES.md` D13
 - `gpui-app` — GPUI native frontend. Binary `weiback-gpui`
 - `tools` — `db-upgrade-tool` binary for migrating v0.2.x databases
 

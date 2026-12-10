@@ -51,8 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut count = 0u64;
     let mut bytes = 0usize;
     while let Some(frame) = source.next_frame()? {
-        assert_eq!(frame.rgba.len(), info.frame_len(), "帧长度应恒定");
-        bytes += frame.rgba.len();
+        assert_eq!(frame.rgba().len(), info.frame_len(), "帧长度应恒定");
+        bytes += frame.rgba().len();
         count += 1;
     }
     let elapsed = started.elapsed();

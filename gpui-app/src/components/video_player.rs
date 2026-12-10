@@ -2,14 +2,15 @@
 //!
 //! # 这一层只做三件事
 //!
-//! 1. **节拍**：按 `1/fps` 定时取帧。用**绝对时间**推进（`deadline += period`），
-//!    不是 `sleep(period)` 循环 —— 后者每次调度误差会累积，播到后面越拖越慢。
+//! 1. **唤醒**：睡到内核给出的下一拍（`Player::next_deadline`），醒来问内核
+//!    “这一刻有帧吗”（`Player::tick`）。节拍本身在 `weiback-player` 里 ——
+//!    将来换成音频主时钟 / 追帧丢帧，这里一行都不用改；**暂停就是不再 tick**。
 //! 2. **纹理**：每帧包成 `RenderImage`（单帧、RGBA 直传，不编码）。
 //! 3. **回收**：换帧后把上一帧 `window.drop_image()` 掉。gpui-pre 的纹理走
 //!    `sprite_atlas`，**没有淘汰机制**，不手动收就是显存泄漏
 //!    （灯箱原图已经踩过一次，见 `evict_cached_image`）。
 //!
-//! 解码本身在 `weiback-player` 的后台线程里，UI 线程只负责 `poll()`（非阻塞）。
+//! 解码本身在 `weiback-player` 的后台线程里，UI 线程只负责 `tick()`（非阻塞）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,18 +18,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::*;
 use image::{Delay, Frame as ImageFrame, RgbaImage};
 use tracing::debug;
-use weiback_player::{Player, Poll};
-
-/// 播放状态（UI 视角）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaybackState {
-    /// 正在出帧。
-    Playing,
-    /// 播完了（回封面）。
-    Finished,
-    /// 解码失败（回封面 + 提示）。
-    Failed,
-}
+use weiback_player::{Failure, Frame, Player, PlayerState, Poll};
 
 pub struct VideoPlayer {
     player: Player,
@@ -36,54 +26,47 @@ pub struct VideoPlayer {
     current: Option<Arc<RenderImage>>,
     /// 上一帧纹理，等下一次 `render` 时回收（没有 `Window` 拿不到 `drop_image`）。
     stale: Option<Arc<RenderImage>>,
-    state: PlaybackState,
-    /// 帧间隔，来自解码输出的 CFR 帧率。
-    period: Duration,
-    /// 下一帧的绝对时间点。
-    deadline: Instant,
+    /// 帧间隔：只用于给 `RenderImage` 的 `Delay` 占位，**不参与节拍**。
+    frame_period: Duration,
 }
 
 impl VideoPlayer {
     /// 用已经打开的 [`Player`] 建视图，并立刻开始按节拍取帧。
     pub fn new(player: Player, cx: &mut Context<Self>) -> Self {
-        let period = player.info().frame_period();
+        let frame_period = player.info().frame_period();
         debug!(
             "video playback start: {}x{} @ {}fps (period {:?})",
             player.info().width,
             player.info().height,
             player.info().fps,
-            period
+            frame_period
         );
         let mut this = Self {
             player,
             current: None,
             stale: None,
-            state: PlaybackState::Playing,
-            period,
-            deadline: Instant::now() + period,
+            frame_period,
         };
         this.start_ticking(cx);
         this
     }
 
-    /// 当前状态。
-    pub fn state(&self) -> PlaybackState {
-        self.state
+    /// 当前状态（由内核给出，UI 不再维护第二套状态机）。
+    pub fn state(&self) -> PlayerState {
+        self.player.state()
     }
 
-    /// 失败原因（`Failed` 时有值）。
-    pub fn error(&self) -> Option<String> {
-        self.player.last_error()
+    /// 失败快照（`Failed` 时有值）。
+    pub fn failure(&self) -> Option<Failure> {
+        self.player.failure()
     }
 
-    /// 起节拍循环：每次等 `deadline` 到点，取一帧、重绘。
+    /// 起循环：睡到内核给的下一拍，tick 一次，重绘。
     fn start_ticking(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 let wait = this
-                    .update(cx, |vp, _| {
-                        vp.deadline.saturating_duration_since(Instant::now())
-                    })
+                    .update(cx, |vp, _| vp.next_wait())
                     .unwrap_or(Duration::ZERO);
                 cx.background_executor().timer(wait).await;
 
@@ -96,30 +79,29 @@ impl VideoPlayer {
         .detach();
     }
 
-    /// 取一帧并安排下一拍；返回 `false` 表示结束。
+    /// 离下一拍还有多久（还没起步就是 0：立刻问内核一次）。
+    fn next_wait(&self) -> Duration {
+        self.player
+            .next_deadline()
+            .map_or(Duration::ZERO, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            })
+    }
+
+    /// 醒来取一帧并安排下一拍；返回 `false` 表示结束。
     fn advance(&mut self, cx: &mut Context<Self>) -> bool {
-        match self.player.poll() {
+        match self.player.tick(Instant::now()) {
             Poll::Frame(frame) => {
-                if let Some(texture) = frame_to_render_image(frame, self.period) {
+                if let Some(texture) = frame_to_render_image(frame, self.frame_period) {
                     self.stale = self.current.replace(texture);
                 }
-                self.deadline += self.period;
                 cx.notify();
                 true
             }
-            // 生产者还在解码：保持节拍继续等（livephoto 解码远快于实时，
-            // 正常路径上不会走到这里；真走到了也只是这一帧少画一次）。
-            Poll::Pending => {
-                self.deadline += self.period;
-                true
-            }
+            // 内核说“这一拍没有帧”（未到点，或生产者还没解出来）：继续等下一拍。
+            Poll::Pending => true,
             Poll::Finished => {
-                self.state = if self.player.last_error().is_some() {
-                    PlaybackState::Failed
-                } else {
-                    PlaybackState::Finished
-                };
-                debug!("video playback finished: {:?}", self.state);
+                debug!("video playback finished: {:?}", self.player.state());
                 cx.notify();
                 false
             }
@@ -178,11 +160,9 @@ impl Drop for VideoPlayer {
 ///
 /// `Delay` 取帧周期：`img()` 遇到多帧才会自动播放，这里单帧，Delay 只是占位；
 /// 但填真实值可以让将来"改成一次塞多帧"时不改这段代码。
-fn frame_to_render_image(
-    frame: weiback_player::Frame,
-    period: Duration,
-) -> Option<Arc<RenderImage>> {
-    let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.rgba)?;
+fn frame_to_render_image(frame: Frame, period: Duration) -> Option<Arc<RenderImage>> {
+    let (width, height, rgba) = frame.into_rgba();
+    let buffer = RgbaImage::from_raw(width, height, rgba)?;
     let delay = Delay::from_numer_denom_ms(period.as_millis().max(1) as u32, 1);
     Some(Arc::new(RenderImage::new(vec![ImageFrame::from_parts(
         buffer, 0, 0, delay,

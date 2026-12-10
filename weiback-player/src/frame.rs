@@ -1,4 +1,8 @@
 //! 帧与视频信息：播放内核对外暴露的“数据形状”。
+//!
+//! 这里的类型是**契约的一部分**：调用方只认它们，不认底下是谁在解码。
+//! 因此 `Frame` 的字段一律私有，只暴露“消费者真正需要的东西”（尺寸 + 像素所有权），
+//! 将来换缓冲区策略、加行对齐、甚至换成 GPU 帧，也不必改调用方的取值方式。
 
 use std::time::Duration;
 
@@ -26,6 +30,11 @@ impl VideoInfo {
     ///
     /// 以微秒取整而非直接用 `from_secs_f64`：浮点会把 25fps 算成 39.999999ms，
     /// 累加到几百帧就是一帧的漂移（节拍器用绝对时间还好，用累加就会漂）。
+    ///
+    /// 现在这个值只服务两件事：内核自己的节拍（[`crate::Player::tick`]），
+    /// 以及 UI 给 `RenderImage` 填一个占位的 `Delay`。调用方不该再拿它
+    /// 自己算 `deadline += period` —— 那样一来内核换时间轴（音频主时钟 / PTS）
+    /// 就会把调用方一起震碎。
     pub fn frame_period(&self) -> Duration {
         let fps = if self.fps.is_finite() && self.fps > 0.0 {
             self.fps
@@ -44,19 +53,54 @@ impl VideoInfo {
 
 /// 一帧解码结果。
 ///
-/// `rgba` 是行优先、紧密排列的 RGBA8888 数据，长度恒为 `width * height * 4`。
+/// 像素是行优先、紧密排列的 RGBA8888，长度恒为 `width * height * 4`，
 /// 直接对应 `image::RgbaImage::from_raw` / GPU 纹理上传所需的布局，
 /// 中间不做任何重编码（这是“不像图片那样走 PNG”的关键）。
+///
+/// # 为什么取像素要走 `into_rgba()`
+///
+/// 消费者真正需要的只有“多大 + 这段像素”，而“这段像素怎么来的”属于内核：
+/// 现在是每帧新分配的 `Vec`，将来可能是缓冲池、可能带行对齐、也可能是别的
+/// 像素格式。让调用方去碰 `frame.rgba` 字段，等于把这些内部选择焊死在上层
+/// 代码里 —— 所以字段私有，只留一个交出所有权的入口。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Frame {
+    index: u64,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl Frame {
+    /// 由帧源构造（crate 内部使用）。
+    pub(crate) fn new(index: u64, width: u32, height: u32, rgba: Vec<u8>) -> Self {
+        Self {
+            index,
+            width,
+            height,
+            rgba,
+        }
+    }
+
     /// 帧序号，从 0 开始（同一段播放内单调递增；`rewind` 后归零）。
-    pub index: u64,
-    /// 帧宽。
-    pub width: u32,
-    /// 帧高。
-    pub height: u32,
-    /// RGBA8888 像素数据。
-    pub rgba: Vec<u8>,
+    pub fn index(&self) -> u64 {
+        self.index
+    }
+
+    /// 帧尺寸 `(宽, 高)`。
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// 借一段像素（不转移所有权）。
+    pub fn rgba(&self) -> &[u8] {
+        &self.rgba
+    }
+
+    /// 交出 `(宽, 高, RGBA 像素)`：UI 上传纹理只需要这一次所有权转移。
+    pub fn into_rgba(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.rgba)
+    }
 }
 
 #[cfg(test)]
@@ -84,5 +128,17 @@ mod tests {
             duration: None,
         };
         assert_eq!(info.frame_period(), Duration::from_micros(41_667));
+    }
+
+    #[test]
+    fn frame_hands_over_pixels_without_reencoding() {
+        let frame = Frame::new(7, 2, 2, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(frame.index(), 7);
+        assert_eq!(frame.size(), (2, 2));
+        assert_eq!(frame.rgba().len(), 8);
+
+        let (w, h, rgba) = frame.into_rgba();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(rgba, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }
