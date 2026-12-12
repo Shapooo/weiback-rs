@@ -211,12 +211,16 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 - **代价**：任一时刻内存里最多 2 张纹理（约 9MB @960×1280）——这就是"不能全量预解"的具体落点。
 - **另加一条**：关灯箱时 `release()` 同时丢 `current` + `stale`，因为 Entity 被 drop 时纹理不会自动收。
 
-### D12 交互：点击=播放/停止，关闭只走 ESC 与背景
+### D12 交互：打开即播，点击=停止/重播，关闭只走 ESC 与背景
 
 - **背景**：灯箱原本"点一下（未拖拽）就关闭"。
-- **选择**：livephoto 才有第二态 —— 未播放时点一下=播放，播放中点一下=回封面；关闭仍走 ESC/背景/关闭按钮。
-- **理由**：不让"关闭"这个动作在同一个手势上和精神模型打架；livephoto 用户的第一预期是"点它看动起来"。
-- **代价**：可播的图上少了一个"点图关闭"的快捷方式（但 ESC 与背景点击仍在）。
+- **选择**：livephoto 才有第二态 —— **打开灯箱就自动播**（`LightboxView::new` 里就启动），
+  播放中点一下=回封面，封面再点一下=重播；关闭仍走 ESC/背景/关闭按钮。
+- **理由**：不让"关闭"这个动作在同一个手势上和精神模型打架。v1 曾做成"点一下才开始播"，
+  结果验收时的现象是"点开就是一张静态图"——**livephoto 的第一预期是"活图"，不是"一张带播放钮的照片"**，
+  多一次点击只会被当成"没播"。自动播放也不需要新的手势：播放中的点击仍然是"停"。
+- **代价**：可播的图上少了一个"点图关闭"的快捷方式（但 ESC 与背景点击仍在）；
+  每开一次灯箱起一次 ffmpeg（与 v1 点击播放的开销完全相同，关闭即收）。
 - **延伸**：卡片缩略图仍保持静态 + LIVE 角标，不参与播放（避免列表里几十个解码进程）。
 
 ### D13 节拍归**内核**（`Player::tick` / `next_deadline`），UI 只负责唤醒
@@ -302,7 +306,38 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 原因：`winresource` 找 Windows SDK 的 `rc.exe` 要靠注册表，沙箱把 `reg.exe` 拦了。
 处置：临时给 build.rs 加一个"看到环境变量就 return"的开关，验证完**立刻还原**（本次已还原）。
 真正发版不受影响，只是本机验证路径受限；结论：能用 `check`+`clippy` 覆盖类型错误，
-但"点一下真的能播"只能真机验。
+但"点一下真的能播"只能真机验 —— **K13 的代价后来以 K14 的形式兑现了**。
+
+**K14 · 灯箱里"能解码、能出帧，画面一动不动"，日志无报错**
+现象：点一下播放后停在封面/“解码中…”，全程零告警；同一个文件
+`examples/player_window` 播得正常，所以第一反应会怀疑解码或路径。
+原因：`VideoPlayer` 当时**不是 view**（没有 `impl Render`），灯箱是在自己的 `render` 里
+把它当普通方法调（`vp.render(window, max_w, max_h, scale)`）。而 gpui 的重绘判定只认
+dispatch tree 里的 view：`prepaint_view`（`view.rs` `set_view_id`）只为“实现 `Render`
+且作为元素插入”的实体登记 view 节点，`mark_view_dirty` 再沿这条路径上溯。
+非 view 实体的 `cx.notify()` 只做两件事——通知 observers、把窗口标脏——**没有任何视图重绘**。
+于是每帧纹理造出来就被下一帧顶进 `stale`，从未被画出去；`Finished` 后的“回封面”也没机会跑
+（`settle_playback` 在灯箱的 `render` 里）。日志干净是因为解码侧真的没失败，而
+`debug!("video playback start")` 被主程序的默认过滤（`warn,weiback=info,weiback_gpui=info`）挡住了。
+处置：`VideoPlayer` 实现 `Render`，灯箱改为 `player.clone().into_any_element()` 插入；
+可用盒子与缩放用 `VideoPlayer::set_stage(max_w, max_h, scale, cx)` 告知（**变化时才 notify**：
+父视图重绘不会自动带上子 view，子 view 的 prepaint 是缓存复用的）。
+判据：example 能播的唯一结构差异就是 `VideoView` 实现了 `Render`，两者形状对齐才说明是同一件事。
+欠账：`AsyncImage` 仍是“非 view + notify 自己”（`image_loader::dispatch` 的 `owner: None` 分支），
+灯箱原图首次加载同样只靠偶然的整窗重绘（缩放/开关窗）才显现，属于同一坑的另一处，未修。
+
+**K15 · “日志里没有任何报错” ≠ “有东西失败了”**
+现象：K14 修完后复验，日志只有 `lightbox open: … live=true` 与 `image ready: … full=true`，
+依旧“点开是一张静态图”，零告警。
+原因：两条相互掩盖的空白——① v1 交互是“点一下才播”（D12），不点就**什么都不发生**；
+② 从 `start_playback` 到 `Player::open` 之间**一行日志都没有**：`GetVideoPath` 返回
+`Ok(None)`、`Err`、`Player::open` 失败全部只写进 UI 文案（`play_error`），不进日志。
+于是“没启动”和“启动失败”在日志里长得一模一样。
+判据：`locate_ffmpeg` 在 debug 级打 `ffmpeg located: <path> (<source>)`。
+**日志里没有这一行，就说明解码器根本没被拉起**，问题在“没启动”而不是“解不动”。
+处置：① 交互改为打开即播（D12 改版）；② 启动链路补齐 debug 日志
+（`playback requested` / `path resolved` / `player opened` / `open failed` / `video missing`），
+把“UI 文案”和“日志”两份都说清楚——UI 文案给用户，日志给排障。
 
 ---
 

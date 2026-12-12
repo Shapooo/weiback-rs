@@ -4,11 +4,12 @@
 //! 背景与 ESC 由外层 `Dialog` 经 `on_close` 回调关闭。
 //!
 //! livephoto 的交互（它是唯一有第二态的东西，所以可以和"点一下关闭"共存）：
-//! - 未播放 + 可播：显示播放按钮，**点一下开始播放**（不关闭）
-//! - 播放中：**点一下停止**，回到封面（不关闭）
+//! - 打开即播（“活图”的默认预期）：`new` 里就启动解码，不等鼠标
+//! - 播放中：**点一下停止**，回到封面（不关闭）；封面再点一下＝重播
 //! - 关闭仍走 ESC / 点背景 / 关闭按钮
 //!
-//! 视频只在点击时才解析路径、启动解码器：只是浏览图片时不会白起进程。
+//! 只是浏览、不打算播图片时不会白起进程：非 livephoto 的 `video_url` 为 `None`，
+//! 启动路径直接返回。
 
 use std::rc::Rc;
 
@@ -67,7 +68,7 @@ impl LightboxView {
         };
         debug!("lightbox open: {blob_id} live={}", video_url.is_some());
         let image = cx.new(|cx| AsyncImage::new_full(blob_id, cx));
-        Self {
+        let mut this = Self {
             image,
             scale: 1.0,
             offset_x: 0.0,
@@ -78,7 +79,11 @@ impl LightboxView {
             playback: None,
             starting: false,
             play_error: None,
-        }
+        };
+        // 活图打开就播：首帧到之前仍显示封面，播完自动回封面（再点一下＝重播）。
+        // 非 livephoto 时 `video_url` 为 `None`，这里什么都不做。
+        this.start_playback(cx);
+        this
     }
 
     pub fn set_on_close(&mut self, cb: OnLightboxClose) {
@@ -142,22 +147,26 @@ impl LightboxView {
         self.starting = true;
         self.play_error = None;
         cx.notify();
+        debug!("livephoto playback requested: url={url}");
 
         let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         cx.spawn(async move |this, cx| {
-            let path = match client.call(GetVideoPath { url }).await {
+            let path = match client.call(GetVideoPath { url: url.clone() }).await {
                 Ok(Some(path)) => path,
                 Ok(None) => {
+                    debug!("livephoto video missing: url={url}");
                     this.update(cx, |lb, _| lb.fail_playback("视频文件缺失，可在失败页重下"))
                         .ok();
                     return;
                 }
                 Err(e) => {
+                    debug!("GetVideoPath failed: {e}");
                     this.update(cx, |lb, _| lb.fail_playback(&e.to_string()))
                         .ok();
                     return;
                 }
             };
+            debug!("livephoto path resolved: {path}");
 
             let options = SourceOptions {
                 max_edge: VIDEO_MAX_EDGE,
@@ -173,9 +182,14 @@ impl LightboxView {
                 lb.starting = false;
                 match opened {
                     Ok(player) => {
+                        debug!("player opened: state={:?}", player.state());
                         lb.playback = Some(cx.new(|cx| VideoPlayer::new(player, cx)));
                     }
-                    Err(e) => lb.play_error = Some(playback_error_text(&Failure::from(&e))),
+                    Err(e) => {
+                        let failure = Failure::from(&e);
+                        debug!("player open failed: {}", failure.message());
+                        lb.play_error = Some(playback_error_text(&failure));
+                    }
                 }
                 cx.notify();
             })
@@ -270,7 +284,14 @@ impl Render for LightboxView {
         let starting = self.starting;
 
         let content = match self.playback.as_ref() {
-            Some(player) => player.update(cx, |vp, _| vp.render(window, max_w, max_h, scale)),
+            // 播放器是**真 view**：先把可用盒子与缩放告诉它（灯箱才知道视口与手势），
+            // 再把它插进元素树。这样它每出一帧的 `cx.notify()` 才会真的重绘这张图；
+            // 若只当普通方法调（`vp.render(window, ..)`），notify 只会标记窗口脏，
+            // 灯箱视图不会重渲染 —— 表现为“能解码、能出帧，画面一动不动”。
+            Some(player) => {
+                player.update(cx, |vp, cx| vp.set_stage(max_w, max_h, scale, cx));
+                player.clone().into_any_element()
+            }
             None => self.image.read(cx).render_full(max_w, max_h, scale),
         };
 
