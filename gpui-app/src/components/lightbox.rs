@@ -51,7 +51,7 @@ pub struct LightboxView {
     on_close: Option<OnLightboxClose>,
     /// livephoto 的视频 URL（非 livephoto 为 `None`，此时点击仍是"关闭"）。
     video_url: Option<String>,
-    /// 播放器实体：点击播放后才创建。
+    /// 播放器实体：打开灯箱（`new`）时就创建并自动开播；停止/播完回封面时置 `None`。
     playback: Option<Entity<VideoPlayer>>,
     /// 正在解析路径/启动解码器（防重复点击重复起进程）。
     starting: bool,

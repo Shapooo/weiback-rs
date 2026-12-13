@@ -2,6 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
+> **版本说明**：`v0.3.2-beta` 及更早的条目属于 Tauri 前端时期。当前的 GPUI 重写不在那条
+> 发布线上，`Cargo.toml` 的版本号也还没随重写重新定版（仍是 `0.3.1`，关于页显示同值）。
+> 发版前需要把 `Cargo.toml` / 本文件 / 关于页三处统一一次。
+
 ## [Unreleased]
 
 ### Added

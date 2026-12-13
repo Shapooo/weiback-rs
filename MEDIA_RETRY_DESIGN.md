@@ -2,7 +2,8 @@
 
 > 实现说明（与代码同步）。改动文件：`weiback/src/{config,media_failure,media_downloader}.rs`、
 > `weiback/src/core/{task,task_manager,task_handler,post_processer}.rs`、
-> `gpui-app/src/{backend,app}.rs`、`gpui-app/src/views/failures.rs`。
+> `gpui-app/src/backend/{op,actor}.rs`、`gpui-app/src/app.rs`、
+> `gpui-app/src/views/failures/{mod,render}.rs`。
 
 ## 1. 数据布局
 
@@ -50,6 +51,7 @@ db_name  = "weiback.db"                            # 仅文件名
 ```
 
 - 按 `url` 去重（UPSERT），最新失败排前面，最多 2000 条。
+- `user_id` 只有头像条目才有（其余条目省略该字段）。
 - 写入走「进程内锁 + 临时文件 rename」，并发下载同时失败不会互相覆盖。
 - 文件损坏或不存在都按空清单处理。
 
@@ -65,7 +67,8 @@ db_name  = "weiback.db"                            # 仅文件名
 
 ## 4. 重试
 
-- `TaskRequest::RetryFailedMedia { urls }`（`None` = 全部）→ `TaskType::RetryFailedMedia`。
+- `TaskRequest::RetryFailedMedia(RetryFailedMediaOptions { urls })`（`None` / 空 = 全部）
+  → `TaskType::RetryFailedMedia`。
 - 每条从清单条目重建 `MediaSpec`，复用与备份完全相同的保存路径；**逐条等待结果**
   （`download_media_with_result`），所以进度条与清单状态不会漂移。
 - 文件已在本地（上次保存成功、清单没清）→ 直接摘掉条目，不再下载。
@@ -87,6 +90,6 @@ db_name  = "weiback.db"                            # 仅文件名
 |---|---|
 | 图片 URL 已永久失效（404） | 重试仍失败，`attempts` 递增，用户可忽略 |
 | livephoto 视频 URL 带签名，过期后无法重试 | 同上；可对原微博重新备份获取新地址 |
-| `data_dir` 改动 | 需重启（`SetConfig` 仅记 warn，与 db 一致） |
+| `data_dir` 改动 | 需重启（`SaveConfig` 仅记 warn，与 db 一致） |
 | 删除微博 | 清单里的条目不会级联删除，可重试时发现无主 → 失败后手动忽略 |
 | 清单文件被手动删除 | 等价于清空，不影响备份数据 |

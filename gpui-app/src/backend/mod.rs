@@ -7,7 +7,8 @@
 //! - [`event`]：推回 UI 的事件与生命周期状态。
 //!
 //! 本模块**不含任何 UI 代码**：通知上屏、状态栏、事件泵属于
-//! `crate::ui_bridge`。这条边界由 `scripts/check-layers.sh` 守着。
+//! `crate::ui_bridge`。这条边界靠 review 与 `REFACTOR_PLAN.md` §5 的约定守护
+//! （曾经有一个 `scripts/check-layers.sh` 自动检查，现已删除）。
 
 mod actor;
 mod client;

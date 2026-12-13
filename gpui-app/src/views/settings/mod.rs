@@ -1,13 +1,15 @@
-//! 设置页：读写大配置中的后端 `Config`。
+//! 设置页：读写大配置 `AppConfig`（`core` = 后端 `Config`，`ui` = `prefs::UiConfig`）。
 //!
-//! - 打开页面即经 `BackendClient::get_config` 加载并填充表单；
-//! - 保存：将表单收集为 `Config` 经 `set_config` 落盘（大配置 `core` 节），成功刷新快照；
+//! - 打开页面即经 `BackendClient::call(GetConfig)` 加载并填充表单；
+//! - 保存：表单合成 `Config` + `ThumbCacheSettings`，一次 `call(SaveConfig { .. })`
+//!   落盘（先落盘、再生效），成功刷新快照；
 //! - 重置：将表单恢复为上次加载/保存的快照；
 //! - 保存/重置按钮在表单与快照一致（不脏）或保存中时禁用；
-//! - 图片/视频路径行带“选择…”按钮，经 GPUI 原生目录对话框填充（与浏览页导出共用模式）
+//! - `data_dir` / `db_name` 两行带“选择…”按钮，经 GPUI 原生目录对话框填充
+//!   （与浏览页导出共用模式）；其余路径全部由 `data_dir` 派生，不再单独配置；
 //! - 每个输入/下拉都有常驻中文标签（`v_form` + `field`，宽屏两列、窄屏单列），
 //!   `placeholder` 只写默认值提示，不再充当标签；
-//! - 暗色模式开关即时调 `Theme::change` 切换，并经 `set_dark_mode` 持久化到大配置 `ui` 节；
+//! - 暗色模式开关即时调 `Theme::change` 切换，并经 `call(SetDarkMode)` 持久化到大配置 `ui` 节；
 //! - 后端错误与数字解析错误经 `Notification` 上屏。
 
 use gpui_kit::component::ActiveTheme as _;
@@ -43,7 +45,7 @@ pub struct SettingsView {
     dark_mode: bool,
     download_pics: bool,
     static_html: bool,
-    /// 缩略图磁盘缓存（`ui` 节，经 `set_thumb_cache` 单独持久化，与核心保存同按钮提交）。
+    /// 缩略图磁盘缓存（`ui` 节；与核心配置在 `SaveConfig` 里一次写盘，不再单独发命令）。
     thumb_enabled: bool,
     thumb_dir_input: Entity<InputState>,
     thumb_max_input: Entity<InputState>,

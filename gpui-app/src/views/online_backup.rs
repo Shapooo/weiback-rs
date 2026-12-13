@@ -4,8 +4,9 @@
 //!   空输入默认备份当前登录用户；备份类型 + 页数；提交走 Actor，成功/失败上屏。
 //! - 收藏备份：页数 + 开始备份；取消已备份收藏。
 //!
-//! 未接入（后续）：全局任务运行时禁用按钮
-//! （目前靠后端单任务互斥报错 + 本地 busy 禁用）、回车提交。
+//! - 全局任务进行中（`TaskMonitor::is_busy`）时三个按钮连同本地 busy 一起禁用。
+//!
+//! 未接入（后续）：回车提交。
 
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

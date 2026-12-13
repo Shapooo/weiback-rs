@@ -7,19 +7,19 @@
 
 ---
 
-## 当前状态（2026-10-23 夜）
+## 当前状态（2026-12-12）
 
-**代码链路已全线打通，等待真机点一下验收。**
+**代码链路已全线打通，等待真机复验。**
 
 ```
 微博 .mov ──ffmpeg──> RGBA 帧 ──通道──> Player ──节拍──> RenderImage ──> 灯箱
-  已下载        已实测        已实测      已实测        已实现        已接线（未人工验收）
+  已下载        已实测        已实测      已实测        已实现        已接线（待真机复验）
 ```
 
-- 解码内核 `weiback-player`：17 单元 + 6 集成（真 ffmpeg）+ 1 doc 测试全绿
+- 解码内核 `weiback-player`：23 单元 + 7 集成（真 ffmpeg）+ 1 doc 测试全绿
 - 上游数据修正（P5）已完成，`weiback` 侧测试全绿
 - UI 接线（P4）代码完成，`cargo check` / `clippy` 通过（本机沙箱靠临时跳过图标编译验证）
-- **未验证**：真实点击播放（需要你在本机 `cargo run -p gpui-app` 点一下）
+- **未验证**：真机打开灯箱自动播放（K14/K15 修完后待复验，见 `NOTES.md`）
 
 ## 约定（动手前先看）
 
@@ -31,7 +31,7 @@
 
 ## 验收标准（v1 完成 = 全部满足）
 
-- [ ] 双击 live 图缩略图 → 灯箱打开 → 点一下开始播放 → 播完回到封面
+- [ ] 双击 live 图缩略图 → 灯箱打开**即自动播放** → 播完回到封面（再点一下重播）
 - [ ] 播放期间内存平稳（不随帧数增长），关灯箱后回落
 - [ ] 连续开关灯箱 20 次，系统里没有残留 `ffmpeg` 进程
 - [ ] 缺文件 / 缺解码器 / 文件损坏 三种情况都有明确提示，且不影响其他图片浏览
@@ -51,8 +51,9 @@
 
 ## P1 · 把解码器接进来（已完成）
 
-- [x] 放入 **LGPL** 预编译 ffmpeg：`assets/ffmpeg/windows-x86_64/ffmpeg.exe`
+- [x] 放入 **LGPL** 预编译 ffmpeg：`assets/ffmpeg/<os>-<arch>/ffmpeg[.exe]`
       （实测 `n9.0.2` static 构建，`--disable-libx264 --disable-libx265`，无 `--enable-gpl`）
+      产物**不入库**（`assets/ffmpeg/.gitignore` 全忽略），clone 后需自行放置
 - [x] `cargo run -p weiback-player --example probe -- <clip.mov>` 跑通（命中规则 `dev-assets`）
 - [x] 用**真微博 livephoto** 复测：1080×1440 竖屏 → 输出 960×1280，比例正确、未被压扁
 - [x] 实测数据记入 NOTES 第 7 节：7.1s / 172 帧 / 每帧 4.7MiB / 整段解码 1.09s（约 6.6× 实时）
@@ -72,7 +73,7 @@
 
 - [x] `poll()` 三态在 UI 侧确认够用（灯箱只用了 `Frame/Pending/Finished`）
 - [x] `restart()` 不会叠加解码线程（`stop()` join 旧线程后再起）
-- [x] 失败态：`state() == Failed` + `last_error()` 取原因，UI 显示"播放中断：…"
+- [x] 失败态：`state() == Failed` + `failure()` 取分类与原因，UI 显示"这个 live 图播不了：…"
 
 ## P4 · GPUI 集成（代码完成，待人工验收）
 
@@ -80,16 +81,16 @@
   - [x] 帧 → `Arc<RenderImage>`（`image::Frame::from_parts(buffer, 0, 0, delay)`）
   - [x] 渲染走 `img(ImageSource::Render(arc))`，等比适配 + 缩放
   - [x] 换帧时 `window.drop_image(旧帧)`（`stale` 槽位延迟一帧回收）
-  - [x] 节拍器用**绝对时间** `deadline += period`，避免累加漂移
+  - [x] 节拍由内核给（`Player::tick` / `next_deadline`），UI 只负责"睡到点、醒来问一声"（D13）
   - [x] 解码不占 UI 线程：`poll()` 非阻塞；`Player::open` 走 `background_executor`
 - [x] `lightbox.rs`：`AttachedImage::LivePhoto` 分支
-  - [x] 封面 + 居中播放按钮
-  - [x] 点击开始播放；播放中点击回封面；ESC/背景/关闭按钮仍关闭
+  - [x] 封面 + 居中播放按钮（仅在已停止/失败时作为覆盖层出现）
+  - [x] 打开灯箱即自动播放；播放中点击回封面；ESC/背景/关闭按钮仍关闭（D12）
   - [x] `Finished`/`Failed` → 自动回封面并释放纹理
   - [x] 失败文案：`Locate` → “未找到视频解码器（安装包可能不完整）”；其它 → “这个 live 图播不了：…”
 - [x] 关闭灯箱统一释放纹理：`LightboxView::evict_all_textures`（`explorer::close_lightbox` 调用）
-- [x] 后端通道：`BackendCommand::GetVideoPath`（替换原来占位未用的 `GetVideoBlob`）
-- [ ] **真机手工验收**（`cargo run -p gpui-app` → 打开 live 图 → 点播放）
+- [x] 后端操作：`GetVideoPath`（`gpui-app/src/backend/op.rs`；已取代占位未用的 `GetVideoBlob`）
+- [ ] **真机手工验收**（`cargo run -p gpui-app` → 打开 live 图 → 确认自动播放）
 - [x] 人眼验收工具 `examples/player_window.rs`：只用 gpui-kit 的最小播放窗口
       （点画面/空格 暂停·继续，R 重播，Esc 退出），不依赖 gpui-app、不碰后端：
       `WEIBACK_FFMPEG=/usr/bin/ffmpeg cargo run -p weiback-player --example player_window -- <clip>`

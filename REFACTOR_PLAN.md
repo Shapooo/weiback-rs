@@ -1,8 +1,22 @@
 # 架构复核与重构方案
 
-> 对象：`gpui-app`（8.7k 行）+ `weiback` 存储层接口。
+> 对象：`gpui-app`（重构前 8.7k 行）+ `weiback` 存储层接口。
 > 方法：逐条对着源码核验 `aa.md` 的结论，剔除误报，再按"根因"而非"症状"给方案。
 > 原则：**依赖单向、叶子模块、组合根、单一真相、面向接口而非实体、生成而非重复**。
+
+> ## ⚠️ 这是历史文档，不是当前架构说明书
+>
+> P0–P5 已全部落地，代码在之后又向前走了很远。以下内容**不代表现状**：
+>
+> - **§1 的 `file:line` 证据**（`backend.rs:50-160`、`config.rs:24` …）指向重构前的文件，
+>   其中 `gpui-app/src/backend.rs` 已拆成 `backend/` 目录，行号全部失效；
+> - **§0 / §7 的体量数字**（8.7k 行、`backend.rs` 758 → 260 行）是重构前后的对比，
+>   当前 `gpui-app` 约 11.9k 行；
+> - **§8「与 `player` 分支的合并成本」整节失效**——`player` 已合入，当前工作分支就是 `player`；
+> - §1.1 ⑪ 关于 workspace 成员的判断已被事实推翻（见该条）。
+>
+> 当前架构请以 `AGENTS.md` 为准；本文件的价值在"为什么这样做"的取舍记录（§2 根因、§3.2 四条硬规则、
+> §6 明确不做的事），这些仍然有效。
 
 ---
 
@@ -98,6 +112,8 @@
 `AGENTS.md` 声明 workspace members 含 `weiback-player`，实际 `Cargo.toml` 只有 `weiback, tools, gpui-app`，且目录不存在。
 
 但这**不是文档写错，而是分支分叉**：`AGENTS.md` 描述的是 `player` 分支的状态（livephoto 内核已在那边落地），当前 `gpui` 分支是重构基线，player 的提交在 `player` 分支上等待 rebase 回来。所以本条真实影响是**后续合并成本**，见 §8。
+
+> **已解决（2026-12-12）**：`weiback-player` 现在是正式 workspace 成员，分支也已合并；`AGENTS.md` 的描述是对的，本条与 §8 一并作废。
 
 ---
 
@@ -450,7 +466,7 @@ pub async fn mark_post_unfavorited(tx: &mut SqliteConnection, id: i64) -> Result
 | 项 | 结果 | 备注 |
 |---|---|---|
 | `StoragePaths` | `weiback/src/storage.rs`：`{ pictures, videos }` + `From<&Config>`，**不带 `new()`**（无调用方，不留死接口） | 存储层因此不再 import `core::task::TaskContext`（只剩 `PostQuery` / `PaginatedPosts` 这类纯 DTO） |
-| 替换范围 | **10 个**方法（原文写 11，实测 `delete_post`/`save_picture`/`get_picture_path`/`delete_picture`/`delete_picture_by_url`/`get_picture_blob`/`picture_saved`/`save_video`/`get_video_blob`/`video_saved`） | `ctx.config.picture_path()` → `paths.pictures`，`video_path()` → `paths.videos` |
+| 替换范围 | **10 个**方法（原文写 11，实测 `delete_post`/`save_picture`/`get_picture_path`/`delete_picture`/`delete_picture_by_url`/`get_picture_blob`/`picture_saved`/`save_video`/`get_video_blob`/`video_saved`）；后加 `get_video_path`，现为 **11 个** | `ctx.config.picture_path()` → `paths.pictures`，`video_path()` → `paths.videos` |
 | 派生入口 | `TaskContext::storage_paths()`（core → storage，单向向下） | 调用点统一 `&ctx.storage_paths()`；`Arc<TaskContext>` 不再进入存储层 |
 | 回调 | `MediaDownloader` 的 `Arc<TaskContext>` 入参**保持不变**（它还要 `task_id`/`task_manager`），回调内部自行取 `storage_paths()` | 只把"存储需要的东西"收窄，不动下载器契约 |
 | `Core` 入口 | 11 → `start_task(TaskRequest)`；元数据表 `TaskRequest::task_meta() -> (TaskType, &'static str, u64)`，原 `total()` 一并折进去（两个变体的 `1` 从未被读取） | `Core` 公开方法 28 → **18**；三个 `Invalid task request for ...` 校验分支随之消失（request 本身就是变体） |
@@ -597,6 +613,9 @@ P0 清理 ──► P1 抽叶子/破环 ──► P2 桥接收口 ──► P3 �
 ---
 
 ## 8. 与 `player` 分支的合并成本（执行时必读）
+
+> **本节已失效（2026-12-12）**：`player` 已合入，当前工作分支就是 `player`。
+> 以下合并顺序与冲突点仅作历史参考，不要按它安排工作。
 
 当前基线是 `gpui` 分支（`player` 的 4 个提交在 `player` 分支等待 rebase 回来）。本方案的 P1 会搬动文件、P2 会搬动 `backend.rs` 下半部分，预期冲突点：
 

@@ -15,6 +15,11 @@
 
 ## 1. 问题：为什么“live 图只能看静态图”
 
+> **状态：已修复。** 本节保留的是 2026-10 的排查现场（当时的断点、当时的命令名）。
+> 当前实现见第 3 节管线全景与 D12（打开即播）、K14/K15（“能解码、画面不动”的两个坑）。
+> 下表中的 `BackendCommand` 枚举已在 2026-12 重构中删除，现在是 `gpui-app/src/backend/op.rs`
+> 里的一批操作结构体；livephoto 走的是 `GetVideoPath`（本地路径），不是 `GetVideoBlob`。
+
 先排除一个常见误判：**这不是“视频没下载下来”**。
 
 排查路径（也是以后遇到同类问题的标准动作）：
@@ -23,8 +28,8 @@
 |---|---|---|
 | 下载 | `weiback/src/core/post_processer.rs::handle_livephoto_video` | 已实现，独立于图片下载 |
 | 落盘 | `weiback/src/storage/video_storage.rs` | `<data_dir>/videos/<host>/<file>.mov` + `video` 表 |
-| 读取 | `Core::get_video_blob` → `BackendCommand::GetVideoBlob` | 通道已存在，注释写着 “Reserved for the upcoming live-photo video playback” |
-| 展示 | `gpui-app/src/components/lightbox.rs` | **断点**。注释：`livephoto/视频当前只显示封面（后续步骤再接播放）` |
+| 读取 | `Core::get_video_blob` → `BackendCommand::GetVideoBlob`（当时的命名） | 通道已存在，注释写着 “Reserved for the upcoming live-photo video playback” |
+| 展示 | `gpui-app/src/components/lightbox.rs` | **当时的断点**。注释：`livephoto/视频当前只显示封面（后续步骤再接播放）` |
 
 再确认一下**素材本身是什么**（实测，2026-10）：
 
@@ -197,7 +202,8 @@ GPUI 只提供了 ②：`RenderImage`（一袋 RGBA 帧 + 每帧延迟）和它�
 - **选择**：新增 `Storage::get_video_path` / `Core::get_video_path`，把磁盘绝对路径交给 ffmpeg。
 - **理由**：① 少两次完整拷贝（读进内存 → 写进管道）；② ffmpeg 能自己 seek（将来做进度条的前提）；
   ③ 一帧 4.7MB 的素材，整段 800MB+ 的解码产物都走管道，只有"输入"这一次不该再复制。
-- **代价**：多一个后端命令（`BackendCommand::GetVideoPath`）；文件被删时要能返回 `None`（已实现）。
+- **代价**：多一个后端操作（当时叫 `BackendCommand::GetVideoPath`，重构后是
+  `gpui-app/src/backend/op.rs` 的 `GetVideoPath` 结构体）；文件被删时要能返回 `None`（已实现）。
 - **替代方案**：`get_video_blob` + 写临时文件 —— 省一次 API 改动，但每播一次就多一次 3MB 落盘 + 清理逻辑。
 
 ### D11 UI 侧的纹理生命周期：`current` + `stale` 双槽
@@ -363,7 +369,7 @@ dispatch tree 里的 view：`prepaint_view`（`view.rs` `set_view_id`）只为�
 | 日期 | 素材 | 结论 |
 |---|---|---|
 | 2026-10-23 | 微博 livephoto 测试地址（`?livephoto=` 302 后的 .mov） | `ftypqt`；H.264(avc1/avcC) + AAC(mp4a/esds)；2.44s；1,145,836 字节；需要带 UA/Referer 才不 403（HEAD 会被拒，GET 正常） |
-| 2026-10-23 | 单元 + 集成测试 | 17 单元 + 6 集成（真 ffmpeg 子进程）+ 1 doc，全绿 |
+| 2026-10-23 | 单元 + 集成测试 | 17 单元 + 6 集成（真 ffmpeg 子进程）+ 1 doc，全绿（当时的快照；D13 加 `Clock` 后为 23 + 7） |
 | 2026-10-23 | **真微博 livephoto**（`000BrpQq...csUn0k01.mov`，2.9MB） | 探测 1080×1440 / 7.1s / rotation 0；输出 960×1280 @24fps；**172 帧**、每帧 4,915,200 字节（4.69MiB）；整段解码 **1.09s**（约 6.6× 实时）。若全量缓存需 806MiB —— 这就是必须流式的实证 |
 | 2026-10-23 | 进程回收 | 跑完 6 个集成测试 + 连续 5 次全片播放后，`tasklist` 无残留 `ffmpeg.exe` |
 | 2026-10-23 | 内置 ffmpeg | `n9.0.2` static（mingw），`--disable-libx264 --disable-libx265`、无 `--enable-gpl` → LGPL，134MB（P7 待裁剪） |
@@ -390,7 +396,7 @@ dispatch tree 里的 view：`prepaint_view`（`view.rs` `set_view_id`）只为�
 - `weiback/src/core/post_processer.rs`（livephoto 视频下载与缺失判定）
 - `weiback/src/utils.rs`（`AttachedImage::LivePhoto` 的 URL 选取）
 - `gpui-app/src/components/lightbox.rs`（播放入口）
-- `gpui-app/src/backend.rs`（`GetVideoBlob` 通道）
+- `gpui-app/src/backend/op.rs`（`GetVideoPath` 操作；`backend.rs` 已拆成 `backend/` 目录）
 
 ---
 

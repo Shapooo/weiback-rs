@@ -92,7 +92,7 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 | File | Purpose |
 |---|---|
 | `gpui-app/src/main.rs` | GPUI entry. stdout tracing init, `gpui_kit::init`, `init_backend`, event pump, window open. `mod backend`, `mod close_guard` live here |
-| `gpui-app/src/backend/` | Bridge: `op.rs` (command objects), `client.rs` (`call`), `actor.rs` (queue/timeout/panic supervision), `event.rs` |
+| `gpui-app/src/backend/` | Bridge: `op.rs` (command objects), `client.rs` (`call`), `actor.rs` (queue/timeout/panic supervision), `event.rs`, `error.rs` (`BackendError`) |
 | `gpui-app/src/ui_bridge.rs` | UI policy for backend events: pump, notifications, fade ticker, initial task sync |
 | `gpui-app/src/close_guard.rs` | Close intercept: `CloseGuard` global + confirm dialog; wired to `on_window_should_close` / `Quit` / `on_window_closed` in `main.rs` |
 | `gpui-app/src/config.rs` | `AppConfig` (`core` + `ui` sections) + lossy migrations. `config::store` (`ConfigStore`) owns the single runtime copy: `update()` clones → atomic write (tmp+rename) → swap only on success |
@@ -101,8 +101,8 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 | `gpui-app/src/nav.rs` | Leaf module: `NavPage` + `PAGES` metadata table (nav title / heading / icon). One row per page — never re-list pages elsewhere |
 | `gpui-app/src/prefs.rs` | Leaf module: `UiConfig` (persisted `[ui]` section) + the runtime snapshot for thumb cache (`thumb()`). Single source of truth |
 | `gpui-app/src/runtime.rs` | Leaf module: the process-wide tokio runtime handle (`handle()`) used by both `backend` and `thumb_disk` |
-| `gpui-app/src/views/` | 7 pages, each split as **state / actions / render**: `explorer/` (`state.rs` filters→`PostQuery`, `ops.rs` query+batch actions, `render.rs` widgets), `settings/` (`form.rs` pure validation/dirty/to-config, `ops.rs` load, `mod.rs` lifecycle + render), `failures/` (`render.rs` + pure label/age helpers, `mod.rs` state + retry/clear), plus `online_backup`, `manage`, `user`, `about` (+ `common`) |
-| `gpui-app/src/components/` | `task_monitor` (global task/downloader state + `has_pending`), `sidebar` (takes `SidebarModel` + `OnNav`, knows no page), `async_image` (image entity; refresh policy via `ImageLoadObserver`), `post_card/`, `user_selector`, `lightbox`, `image_loader`/`image_cache`, `rich_text` (callback-driven), `ui`, plus `logo`/`thumb_disk`/`user_avatar` |
+| `gpui-app/src/views/` | 7 pages. Three heavy ones are split by responsibility — `explorer/` (`mod.rs` state, `state.rs` filters→`PostQuery`, `ops.rs` query+batch actions, `render.rs` widgets), `settings/` (`mod.rs` lifecycle+fields, `form.rs` pure validation/dirty/to-config, `ops.rs` load/save, `render.rs`), `failures/` (`mod.rs` state + retry/clear, `render.rs` + pure label/age helpers). The other four are single files: `online_backup`, `manage`, `user`, `about` (+ `common` helpers) |
+| `gpui-app/src/components/` | `task_monitor` (global task/downloader state + `has_pending`), `sidebar` (takes `SidebarModel` + `OnNav`, knows no page), `async_image` (image entity; refresh policy via `ImageLoadObserver`), `post_card/`, `user_selector`, `lightbox`, `image_loader`/`image_cache`, `rich_text` (callback-driven), `video_player` (livephoto playback view over `weiback-player`), `ui`, plus `logo`/`thumb_disk`/`user_avatar` |
 | `weiback/src/builder.rs` | `CoreBuilder::new(config).build()` returns `(Arc<Core>, DownloaderWorker)`; the media downloader is wired with the failed-media recorder |
 | `weiback/src/media_failure.rs` | Failed-media list: `MediaSpec` (download identity), JSON store, `MediaFailureRecorder` used by the downloader worker |
 
@@ -112,11 +112,11 @@ The UI never touches `Arc<Core>` directly. All backend access goes through **com
 - **Errors**: `notify_error` / `notify_success` / `notify_info` in `ui_bridge.rs` (kit `Notification`); they take `impl Display`.
 - **Lists**: `ScrollableElement` trait (`.overflow_y_scrollbar().id(..)`) + theme `ScrollbarMode::Scrolling` set in `main.rs`. Explorer waterfall = explicit columns + round-robin (flex-wrap aligns rows; true masonry needs manual columns).
 - **Selects**: kit `Select` (`SelectState::new(vec, Some(IndexPath::default().row(i)))` + `subscribe_in` on `SelectEvent::Confirm`); borderless in-input variant via `.appearance(false)` as `Input::prefix` (see form story).
-- **API layer**: `BackendClient` methods only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
-- **Close intercept**: `TaskMonitor::has_pending` (in-progress task or active/queued downloads) drives `close_guard.rs`; no file saving on exit is needed — config/session/DB are all write-through (`SetConfig`/`SetDarkMode` persist via the actor, session on login, SQLite per batch).
+- **API layer**: `BackendClient::call(op)` only. Views must re-resolve user input inside submit continuations (never trust debounced hints — 300ms race).
+- **Close intercept**: `TaskMonitor::has_pending` (in-progress task or active/queued downloads) drives `close_guard.rs`; no file saving on exit is needed — config/session/DB are all write-through (`SaveConfig`/`SetDarkMode` persist via the actor, session on login, SQLite per batch).
 - **Config**: `AppConfig { version, core, ui }` file IO lives only in `config.rs`; the runtime copy is `config::store::ConfigStore` (single writer, atomic persist, swap-on-success). The `[ui]` shape + its runtime snapshot live in `prefs.rs`. UI code never writes files directly.
 - **Layers**: `components` must not import `crate::app`, `prefs`/`nav`/`runtime` are leaves, `image_loader`/`rich_text` must not know `post_card`, `backend/` carries no `Window`/`Notification`, `Post`/`UrlStruct` may only be imported by `acl.rs`, and `weiback/src/storage*` must not mention `TaskContext` (media ops take `&StoragePaths`). Check these before committing UI changes.
-- **Failed media page**: `views/failures.rs` reads the list through `BackendClient` (`list_failed_media` / `retry_failed_media` / `clear_failed_media`), reloads when `TaskMonitor` goes busy → idle, and drives the sidebar badge via `FailuresView::count()`.
+- **Failed media page**: `views/failures/` reads the list through `BackendClient` (`call(ListFailedMedia)` / `call(ClearFailedMedia)`, retry via `call(StartTask(TaskRequest::RetryFailedMedia))`), reloads when `TaskMonitor` goes busy → idle, and drives the sidebar badge via `FailuresView::count()`.
 
 ### Data directory, config, failed-media list
 
