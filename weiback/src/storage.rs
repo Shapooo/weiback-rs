@@ -289,6 +289,11 @@ pub trait Storage: Send + Sync + Clone + 'static {
 
     /// Retrieves the binary content (blob) of a video from the storage.
     ///
+    /// 目前**没有生产调用方**：播放器与界面都走 [`Storage::get_video_path`]
+    /// （见 `weiback-player/NOTES.md` D10），把路径交给解码器而不是搬整段字节。
+    /// 保留它是 `save_video` 的读对称能力，契约由 `video_storage` 的单测覆盖；
+    /// 真要用它（整段读入内存）之前先想清楚几百 MB 的代价。
+    ///
     /// # Arguments
     /// * `paths` - Roots of the picture/video directories.
     /// * `url` - The URL of the video.

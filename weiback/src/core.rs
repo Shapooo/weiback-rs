@@ -2,8 +2,8 @@
 //! user session management, and high-level operations.
 //!
 //! It provides the [`Core`] struct, which serves as the primary interface for the
-//! frontend (via Tauri or CLI) to trigger actions like backing up posts, exporting
-//! data, and managing login states.
+//! frontend (the GPUI app, plus CLI tooling) to trigger actions like backing up
+//! posts, exporting data, and managing login states.
 //!
 //! Key components within this module include:
 //! - [`TaskHandler`]: Implements the specific logic for various backup and export tasks.
@@ -304,16 +304,6 @@ impl Core {
             self,
             "get_picture_blob",
             self.task_handler.get_picture_blob(ctx, id)
-        )
-    }
-
-    /// Retrieves the raw video data (blob) for a given video URL.
-    pub async fn get_video_blob(&self, url: &str) -> Result<Option<Bytes>> {
-        let ctx = self.create_short_task_context();
-        run_short_task!(
-            self,
-            "get_video_blob",
-            self.task_handler.get_video_blob(ctx, url)
         )
     }
 

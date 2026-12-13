@@ -121,19 +121,6 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         Ok(None)
     }
 
-    /// Retrieves the binary data of a video from storage.
-    ///
-    /// # Arguments
-    /// * `ctx` - The task context.
-    /// * `url` - The video URL.
-    #[tracing::instrument(skip(self, ctx), fields(video_url = %url), level = "info")]
-    pub async fn get_video_blob(&self, ctx: Arc<TaskContext>, url: &str) -> Result<Option<Bytes>> {
-        let url = parse_video_url(url)?;
-        self.storage
-            .get_video_blob(&ctx.storage_paths(), &url)
-            .await
-    }
-
     /// 视频在本地的绝对路径（播放器用，避免把整段字节搬进内存）。
     pub async fn get_video_path(
         &self,
