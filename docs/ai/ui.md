@@ -37,11 +37,23 @@ backend/              传输层（见 backend.md）
 ## 状态与刷新
 
 - 每页一个 `Entity`；`TaskMonitor` 由 `app.rs` 注入（全局任务/下载状态、`is_busy`、`has_pending`）。
+  它只管状态与展示，**不负责调度**——调度在 `weiback` 的 `TaskManager` 与 backend actor。
 - 没有 router：`WeibackApp.current: NavPage`。
 - 视图常驻内存、切换不重建 → **进页要主动重查**，都在 `app.rs::navigate`：
   explorer 首次查询、failures reload、user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
 - 通知统一走 `ui_bridge::{notify_error, notify_success, notify_info, notify_error_sticky}`；
   任务失败与媒体失败用 sticky（需用户手动关），其余自动消失。
+
+## 下载失败页（`views/failures/`）
+
+- 数据来自 `call(ListFailedMedia)`；动作是 `call(ClearFailedMedia)` 与
+  `call(StartTask(TaskRequest::RetryFailedMedia))`，本页不碰文件。
+- 侧边栏徽标：`count() > 0` 时显示数字，值由 `app.rs` 读 `FailuresView::count()` 填进 `SidebarModel`。
+- 页面：统计行（共 N 项 · 图片 x · 视频 y）+「全部重试 / 清空列表 / 刷新」+ 行内「重试 / 忽略」。
+- 行内：类型、资源名（hover 看完整 URL）、原因、重试次数、相对时间；
+  原因由 `reason_label` 按错误串归类（资源不存在 / 网络异常 / 保存失败 / 下载失败）。
+- 本页 busy 或全局 `TaskMonitor::is_busy()` 时全部按钮禁用；`observe` 检测 busy 由真转假 → 自动重查。
+- 失败通知走 sticky 且 3 秒节流（`TaskMonitor::should_notice_error`），文案指向本页。
 
 ## 图片管线（三段，别绕开）
 

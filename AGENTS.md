@@ -78,10 +78,11 @@ weiback/src
 | livephoto 播放、ffmpeg、灯箱 | `docs/ai/player.md` |
 | 配置字段、数据目录、SQLite/迁移、导出、失败清单 | `docs/ai/data.md` |
 | 任务类型、存储层、下载器、失效图检测 | `docs/ai/core.md` |
+| 想重构、拆模块、加抽象或引框架（先确认是不是"明确不做"的） | `docs/ai/non-goals.md` |
 
 新增或改这些文档前，先看 [`docs/ai/README.md`](docs/ai/README.md) 的写作约定（头部模板、收录门槛）。
 
-**不要读**（历史，与当前代码不符）：`REFACTOR_PLAN.md`、`aa.md`、`DOC_AUDIT.md`。
+**不要读**（历史，与当前代码不符）：`docs/ai/history/refactor-plan.md`、`aa.md`、`DOC_AUDIT.md`。
 `weiback-player/NOTES.md` 只在改播放器时读；它的 §1 是已经修掉的历史现场。
 
 ## 外部依赖与发布
