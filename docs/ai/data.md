@@ -5,7 +5,7 @@
 > 涉及文件：`weiback/src/config.rs`、`weiback/src/storage/{database,video_storage}.rs`、
 > `weiback/migrations/`、`weiback/templates/`、`weiback/src/media_failure.rs`、
 > `gpui-app/src/config.rs`、`gpui-app/src/config/store.rs`
-> 最后核对：2026-12-13（0d64e4a）
+> 最后核对：2026-12-13
 
 ## 只有一个路径
 

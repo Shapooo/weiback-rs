@@ -4,7 +4,7 @@
 > 不用读当：只改 UI 或播放器；只改配置字段（去 `data.md`）。
 > 涉及文件：`weiback/src/{core,builder}.rs`、`core/{task,task_manager,task_handler,post_processer}.rs`、
 > `storage.rs`、`media_downloader.rs`、`image_validator.rs`
-> 最后核对：2026-12-13（0d64e4a）
+> 最后核对：2026-12-13
 
 ## 装配
 

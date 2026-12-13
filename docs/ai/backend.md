@@ -3,7 +3,7 @@
 > 读这篇当：新增/修改后端操作、调超时、改错误文案、动 actor 或事件泵。
 > 不用读当：只改页面渲染（去 `ui.md`）；只改 `weiback` 内部（去 `core.md`）。
 > 涉及文件：`backend/{mod,op,client,actor,event,error}.rs`、`ui_bridge.rs`
-> 最后核对：2026-12-13（0d64e4a）
+> 最后核对：2026-12-13
 
 ## 一条规则：UI 不认识 `Core`
 

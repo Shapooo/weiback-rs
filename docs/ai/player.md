@@ -4,7 +4,7 @@
 > 不用读当：只改图片浏览或普通视频封面。
 > 涉及文件：`weiback-player/src/*`、`gpui-app/src/components/{video_player,lightbox}.rs`、
 > `weiback/src/core/post_processer.rs`
-> 最后核对：2026-12-13（0d64e4a）
+> 最后核对：2026-12-13
 > 深入：`weiback-player/NOTES.md`（决策 D1–D13、踩坑 K1–K15，只在需要时读，别预读）
 
 ## 分工
