@@ -18,10 +18,10 @@ futures = { workspace = true }
 
 # GPUI UI 框架：只依赖 gpui-kit（它内部已带匹配版本的 gpui，
 # `use gpui_kit::*` 即 GPUI API），不要再单独依赖 gpui，避免双版本类型冲突。
-gpui-kit = "0.7"
+gpui-kit = "0.13"
 # 图标资源：kit 默认只嵌入组件内部用的图标子集，
 # 侧边栏等处用的完整 Lucide 图标需要 AllAssets（此 crate 提供）。
-gpui-kit-assets = "0.7"
+gpui-kit-assets = "0.13"
 
 tokio = { workspace = true }
 tracing = { workspace = true }
@@ -37,7 +37,9 @@ chrono = { workspace = true }
 reqwest = { workspace = true }
 image = { workspace = true }
 anyhow = { workspace = true }
-lru = "0.18"
+lru = "0.19"
+# 日期选择器（gpui-kit 0.13 起）返回 jiff 的 civil::Date，转换 Unix 时间戳需要直接命名。
+jiff = "1"
 
 
 # 仅 Windows 生效：把 assets/icons/icon.ico 嵌进 exe。

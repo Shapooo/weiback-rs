@@ -330,7 +330,7 @@ impl Render for LightboxView {
                 }
             })
             .when(scale <= 1.0 && can_play, |this| this.cursor_pointer())
-            .on_scroll_wheel(move |ev, _, cx: &mut App| {
+            .on_scroll(move |ev, _, cx: &mut App| {
                 let dy = match ev.delta {
                     ScrollDelta::Pixels(p) => px_f(p.y),
                     ScrollDelta::Lines(p) => p.y,

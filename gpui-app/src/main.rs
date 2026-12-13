@@ -93,6 +93,7 @@ fn main() {
         #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
         let mut window_options = gpui_kit::WindowOptions {
             window_bounds: Some(gpui_kit::WindowBounds::centered(
+                None,
                 gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
                 cx,
             )),
@@ -105,7 +106,7 @@ fn main() {
         }
 
         cx.spawn(async move |cx| {
-            cx.open_window(window_options, |window, cx| {
+            cx.open_window(window_options, move |window, cx| {
                 let view = cx.new(|cx| app::WeibackApp::new(window, cx));
                 let monitor = view.read(cx).task_monitor();
                 // 关闭 veto：同步判 pending，忙则弹框并返回 false（同步回调内不能 await）。
@@ -128,6 +129,7 @@ fn main() {
                 ui_bridge::spawn_fade_ticker(monitor, cx);
                 cx.new(|cx| Root::new(view, window, cx))
             })
+            .await
             .expect("failed to open window");
         })
         .detach();

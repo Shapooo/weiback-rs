@@ -194,13 +194,15 @@ impl ExplorerView {
         let (start_date, end_date) = match self.date_range.read(cx).date() {
             Date::Range(start, end) => (
                 start.map(|d| {
-                    d.and_hms_opt(0, 0, 0)
-                        .map(|t| t.and_utc().timestamp())
+                    jiff::tz::TimeZone::UTC
+                        .to_timestamp(d.at(0, 0, 0, 0))
+                        .map(|t| t.as_second())
                         .unwrap_or(0)
                 }),
                 end.map(|d| {
-                    d.and_hms_opt(23, 59, 59)
-                        .map(|t| t.and_utc().timestamp())
+                    jiff::tz::TimeZone::UTC
+                        .to_timestamp(d.at(23, 59, 59, 0))
+                        .map(|t| t.as_second())
                         .unwrap_or(0)
                 }),
             ),

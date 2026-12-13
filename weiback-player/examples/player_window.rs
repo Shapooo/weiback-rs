@@ -70,11 +70,11 @@ fn main() {
         .detach();
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(size(px(960.), px(720.)), cx)),
+            window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(720.)), cx)),
             ..Default::default()
         };
 
-        gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             let view = cx.new(|cx| PlayerWindow::new(path.clone(), cx));
             let weak = view.downgrade();
 
@@ -99,7 +99,7 @@ fn main() {
 
             view
         })
-        .expect("打开窗口失败");
+        .detach_and_log_err(cx);
     });
 }
 
