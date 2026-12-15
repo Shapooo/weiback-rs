@@ -1,18 +1,18 @@
-//! 设置表单的纯逻辑：字符串 → 校验 → 配置，以及"表单是否与快照一致"。
+//! 设置表单的纯逻辑：字符串 → 校验 → 配置补丁，以及"表单是否与快照一致"。
 //!
 //! 不依赖 gpui：调用方先把输入框的值读成 [`RawForm`]（一坨字符串），
 //! 之后的所有判定都在这里发生，因此可以单测。渲染与保存流程留在 `mod.rs`。
 //!
-//! 之前这段逻辑长在 `SettingsView` 上（`collect_config` / `collect_thumb` /
-//! `is_dirty` 三处各自解析同一批字段），校验口径容易漂移；现在只有一份。
+//! 补丁只覆盖表单管理的字段：落盘由 `config::update` 在唯一副本上应用它，
+//! 未在表单里的字段（`sdk_config` 其余项、`dark_mode`、`version` 等）保持不动。
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use weiback::config::Config;
+use weiback::config::TaskSettings;
 use weiback::models::PictureDefinition;
 
-use crate::prefs::ThumbCacheSettings;
+use crate::config::AppConfig;
 
 /// 图片清晰度下拉的显示文案（顺序与 `QUALITY_DEFS` 对齐）。
 pub(crate) const QUALITIES: [&str; 7] = ["原始尺寸", "高", "中高", "中", "中低", "低", "缩略图"];
@@ -43,11 +43,33 @@ pub(crate) struct RawForm {
     pub data_dir: String,
     pub db_name: String,
     pub quality_idx: usize,
-    pub download_pics: bool,
     pub static_html: bool,
     pub thumb_enabled: bool,
-    pub thumb_dir: String,
     pub thumb_max: String,
+}
+
+/// 校验后的设置补丁：只包含表单真正管理的字段。
+pub(crate) struct SettingsPatch {
+    pub data_dir: PathBuf,
+    pub db_name: String,
+    pub sdk_retry_times: u8,
+    pub sdk_timeout: Duration,
+    pub task: TaskSettings,
+    pub thumb_cache_enabled: bool,
+    pub thumb_cache_max_mb: u64,
+}
+
+impl SettingsPatch {
+    /// 把补丁应用到唯一配置副本上（不动未在表单里的字段）。
+    pub(crate) fn apply_to(&self, app: &mut AppConfig) {
+        app.core.data_dir = self.data_dir.clone();
+        app.core.db_name = self.db_name.clone();
+        app.core.sdk_config.retry_times = self.sdk_retry_times;
+        app.core.sdk_config.timeout = self.sdk_timeout;
+        app.task = self.task;
+        app.ui.thumb_cache_enabled = self.thumb_cache_enabled;
+        app.ui.thumb_cache_max_mb = self.thumb_cache_max_mb;
+    }
 }
 
 fn parse_u32(raw: &str, name: &str) -> Result<u32, String> {
@@ -56,16 +78,8 @@ fn parse_u32(raw: &str, name: &str) -> Result<u32, String> {
 }
 
 impl RawForm {
-    /// 校验并同时产出后端配置与缩略图设置。
-    ///
-    /// 一次校验产出两份配置，是因为它们共用一个"保存"按钮：分开校验会出现
-    /// "核心配置合法、缩略图非法"时先存了一半的中间态。
-    ///
-    /// `base` 提供表单没有覆盖的字段（如 `sdk_config` 的其余项与 `dev_mode_out_dir`）。
-    // `dev-mode` feature 下 `Config` 多一个字段，`..base` 才是必要的；
-    // 默认构建里它看起来多余，所以压掉这个 lint 而不是删掉兜底。
-    #[allow(clippy::needless_update)]
-    pub(crate) fn validate(&self, base: &Config) -> Result<(Config, ThumbCacheSettings), String> {
+    /// 校验并产出设置补丁（失败返回中文原因）。
+    pub(crate) fn validate(&self) -> Result<SettingsPatch, String> {
         let posts_per_html = parse_u32(&self.per_html, "每个 HTML 微博数")?;
         let backup_secs = parse_u32(&self.backup_secs, "备份任务间隔")?;
         let other_secs = parse_u32(&self.other_secs, "其他任务间隔")?;
@@ -79,7 +93,6 @@ impl RawForm {
         // 调用方已 trim 过，这里再兜一层：纯函数不该依赖调用约定。
         let data_dir = self.data_dir.trim();
         let db_name = self.db_name.trim();
-        let thumb_dir = self.thumb_dir.trim();
         if data_dir.is_empty() {
             return Err("数据目录不能为空".to_string());
         }
@@ -93,65 +106,50 @@ impl RawForm {
         if max_mb == 0 {
             return Err("缓存上限必须大于 0（MB）".to_string());
         }
-        if thumb_dir.is_empty() {
-            return Err("缓存目录不能为空".to_string());
-        }
-
-        let mut sdk_config = base.sdk_config;
-        sdk_config.retry_times = retry_times;
-        sdk_config.timeout = Duration::from_secs(u64::from(timeout_secs));
 
         let quality = QUALITY_DEFS
             .get(self.quality_idx)
             .copied()
             .unwrap_or(QUALITY_DEFS[0]);
-        let config = Config {
-            download_pictures: self.download_pics,
+        let task = TaskSettings {
             picture_definition: quality,
             backup_task_interval: Duration::from_secs(u64::from(backup_secs)),
             other_task_interval: Duration::from_secs(u64::from(other_secs)),
             posts_per_html,
             posts_count,
             static_html: self.static_html,
+        };
+        Ok(SettingsPatch {
             data_dir: PathBuf::from(data_dir),
             db_name: db_name.to_string(),
-            sdk_config,
-            ..base.clone()
-        };
-        let thumb = ThumbCacheSettings {
-            enabled: self.thumb_enabled,
-            dir: PathBuf::from(thumb_dir),
-            max_mb,
-        };
-        Ok((config, thumb))
+            sdk_retry_times: retry_times,
+            sdk_timeout: Duration::from_secs(u64::from(timeout_secs)),
+            task,
+            thumb_cache_enabled: self.thumb_enabled,
+            thumb_cache_max_mb: max_mb,
+        })
     }
 
     /// 表单是否与快照不一致（不一致才允许保存/重置）。
     ///
     /// 只比表单真正控制的字段：`dark_mode` 是即时生效的纯 UI 状态，
-    /// 不参与脏判定。缩略图快照缺失（尚未保存过）时忽略这三项。
-    pub(crate) fn is_dirty(&self, base: &Config, thumb: Option<&ThumbCacheSettings>) -> bool {
-        if self.download_pics != base.download_pictures
-            || self.static_html != base.static_html
-            || self.quality_idx != quality_to_idx(base.picture_definition)
+    /// 不参与脏判定。
+    pub(crate) fn is_dirty(&self, base: &AppConfig) -> bool {
+        if self.static_html != base.task.static_html
+            || self.quality_idx != quality_to_idx(base.task.picture_definition)
         {
             return true;
         }
-        if self.per_html != base.posts_per_html.to_string()
-            || self.backup_secs != base.backup_task_interval.as_secs().to_string()
-            || self.other_secs != base.other_task_interval.as_secs().to_string()
-            || self.fetch_count != base.posts_count.to_string()
-            || self.retry != base.sdk_config.retry_times.to_string()
-            || self.timeout_secs != base.sdk_config.timeout.as_secs().to_string()
-            || self.data_dir != base.data_dir.to_string_lossy()
-            || self.db_name != base.db_name
-        {
-            return true;
-        }
-        if let Some(thumb) = thumb
-            && (self.thumb_enabled != thumb.enabled
-                || self.thumb_dir != thumb.dir.to_string_lossy()
-                || self.thumb_max != thumb.max_mb.to_string())
+        if self.per_html != base.task.posts_per_html.to_string()
+            || self.backup_secs != base.task.backup_task_interval.as_secs().to_string()
+            || self.other_secs != base.task.other_task_interval.as_secs().to_string()
+            || self.fetch_count != base.task.posts_count.to_string()
+            || self.retry != base.core.sdk_config.retry_times.to_string()
+            || self.timeout_secs != base.core.sdk_config.timeout.as_secs().to_string()
+            || self.data_dir != base.core.data_dir.to_string_lossy()
+            || self.db_name != base.core.db_name
+            || self.thumb_enabled != base.ui.thumb_cache_enabled
+            || self.thumb_max != base.ui.thumb_cache_max_mb.to_string()
         {
             return true;
         }
@@ -174,34 +172,40 @@ mod tests {
             data_dir: "/data".into(),
             db_name: "weiback.db".into(),
             quality_idx: 3,
-            download_pics: true,
             static_html: false,
             thumb_enabled: true,
-            thumb_dir: "/cache".into(),
             thumb_max: "512".into(),
         }
     }
 
-    fn base() -> Config {
-        Config::default()
+    fn base() -> AppConfig {
+        AppConfig::default()
     }
 
     #[test]
     fn valid_form_maps_every_field() {
-        let (cfg, thumb) = form().validate(&base()).expect("should be valid");
-        assert_eq!(cfg.posts_per_html, 200);
-        assert_eq!(cfg.backup_task_interval, Duration::from_secs(3));
-        assert_eq!(cfg.other_task_interval, Duration::from_secs(1));
-        assert_eq!(cfg.posts_count, 20);
-        assert_eq!(cfg.sdk_config.retry_times, 2);
-        assert_eq!(cfg.sdk_config.timeout, Duration::from_secs(10));
-        assert_eq!(cfg.picture_definition, PictureDefinition::Original);
-        assert_eq!(cfg.data_dir, PathBuf::from("/data"));
-        assert_eq!(cfg.db_name, "weiback.db");
-        assert!(cfg.download_pictures);
-        assert!(!cfg.static_html);
-        assert_eq!(thumb.max_mb, 512);
-        assert_eq!(thumb.dir, PathBuf::from("/cache"));
+        let patch = form().validate().expect("should be valid");
+        assert_eq!(patch.task.posts_per_html, 200);
+        assert_eq!(patch.task.backup_task_interval, Duration::from_secs(3));
+        assert_eq!(patch.task.other_task_interval, Duration::from_secs(1));
+        assert_eq!(patch.task.posts_count, 20);
+        assert_eq!(patch.sdk_retry_times, 2);
+        assert_eq!(patch.sdk_timeout, Duration::from_secs(10));
+        assert_eq!(patch.task.picture_definition, PictureDefinition::Original);
+        assert_eq!(patch.data_dir, PathBuf::from("/data"));
+        assert_eq!(patch.db_name, "weiback.db");
+        assert!(!patch.task.static_html);
+        assert_eq!(patch.thumb_cache_max_mb, 512);
+
+        let mut app = base();
+        app.ui.dark_mode = true;
+        app.core.sdk_config.retry_times = 9;
+        patch.apply_to(&mut app);
+        assert_eq!(app.task.posts_count, 20);
+        assert_eq!(app.core.data_dir, PathBuf::from("/data"));
+        assert_eq!(app.core.sdk_config.retry_times, 2);
+        assert_eq!(app.ui.thumb_cache_max_mb, 512);
+        assert!(app.ui.dark_mode, "补丁不得覆盖未管理的字段");
     }
 
     #[test]
@@ -218,7 +222,7 @@ mod tests {
         for (name, mutate) in cases {
             let mut f = form();
             mutate(&mut f);
-            assert!(f.validate(&base()).is_err(), "非法输入 {name:?} 应当被拒绝");
+            assert!(f.validate().is_err(), "非法输入 {name:?} 应当被拒绝");
         }
     }
 
@@ -226,52 +230,47 @@ mod tests {
     fn quality_index_out_of_range_falls_back() {
         let mut f = form();
         f.quality_idx = 99;
-        let (cfg, _) = f.validate(&base()).unwrap();
-        assert_eq!(cfg.picture_definition, QUALITY_DEFS[0]);
+        let patch = f.validate().unwrap();
+        assert_eq!(patch.task.picture_definition, QUALITY_DEFS[0]);
+    }
+
+    fn clean_form(b: &AppConfig) -> RawForm {
+        RawForm {
+            per_html: b.task.posts_per_html.to_string(),
+            backup_secs: b.task.backup_task_interval.as_secs().to_string(),
+            other_secs: b.task.other_task_interval.as_secs().to_string(),
+            fetch_count: b.task.posts_count.to_string(),
+            retry: b.core.sdk_config.retry_times.to_string(),
+            timeout_secs: b.core.sdk_config.timeout.as_secs().to_string(),
+            data_dir: b.core.data_dir.to_string_lossy().into_owned(),
+            db_name: b.core.db_name.clone(),
+            quality_idx: quality_to_idx(b.task.picture_definition),
+            static_html: b.task.static_html,
+            thumb_enabled: b.ui.thumb_cache_enabled,
+            thumb_max: b.ui.thumb_cache_max_mb.to_string(),
+        }
     }
 
     #[test]
     fn dirty_when_any_managed_field_changes() {
         let b = base();
-        let mut f = form();
-        // 先与实际默认值对齐，保证"未改动"是干净的。
-        f.per_html = b.posts_per_html.to_string();
-        f.backup_secs = b.backup_task_interval.as_secs().to_string();
-        f.other_secs = b.other_task_interval.as_secs().to_string();
-        f.fetch_count = b.posts_count.to_string();
-        f.retry = b.sdk_config.retry_times.to_string();
-        f.timeout_secs = b.sdk_config.timeout.as_secs().to_string();
-        f.data_dir = b.data_dir.to_string_lossy().into_owned();
-        f.db_name = b.db_name.clone();
-        f.quality_idx = quality_to_idx(b.picture_definition);
-        f.download_pics = b.download_pictures;
-        f.static_html = b.static_html;
-        assert!(!f.is_dirty(&b, None), "原样回填不应判脏");
+        let mut f = clean_form(&b);
+        assert!(!f.is_dirty(&b), "原样回填不应判脏");
 
         f.db_name.push('x');
-        assert!(f.is_dirty(&b, None), "改一个受管字段就该判脏");
+        assert!(f.is_dirty(&b), "改一个受管字段就该判脏");
     }
 
-    /// 缩略图快照缺失时不参与脏判定（首次保存前不该显示"有改动"）。
+    /// 缩略图设置来自同一份 AppConfig，改了也判脏。
     #[test]
-    fn thumb_snapshot_is_optional() {
+    fn thumb_cache_changes_mark_dirty() {
         let b = base();
-        let mut f = form();
-        f.per_html = b.posts_per_html.to_string();
-        f.backup_secs = b.backup_task_interval.as_secs().to_string();
-        f.other_secs = b.other_task_interval.as_secs().to_string();
-        f.fetch_count = b.posts_count.to_string();
-        f.retry = b.sdk_config.retry_times.to_string();
-        f.timeout_secs = b.sdk_config.timeout.as_secs().to_string();
-        f.data_dir = b.data_dir.to_string_lossy().into_owned();
-        f.db_name = b.db_name.clone();
-        f.quality_idx = quality_to_idx(b.picture_definition);
-        f.download_pics = b.download_pictures;
-        f.static_html = b.static_html;
+        let mut f = clean_form(&b);
+        assert!(!f.is_dirty(&b));
         f.thumb_max = "999".into();
-        assert!(!f.is_dirty(&b, None), "无缩略图快照时忽略这三项");
-
-        let snap = ThumbCacheSettings::default();
-        assert!(f.is_dirty(&b, Some(&snap)), "有快照时改上限应判脏");
+        assert!(f.is_dirty(&b), "改缓存上限应判脏");
+        f.thumb_max = b.ui.thumb_cache_max_mb.to_string();
+        f.thumb_enabled = !b.ui.thumb_cache_enabled;
+        assert!(f.is_dirty(&b), "改缓存开关应判脏");
     }
 }

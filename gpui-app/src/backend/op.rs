@@ -14,9 +14,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
-use tracing::warn;
 
-use weiback::config::Config;
+use weiback::config::TaskSettings;
 use weiback::core::{Core, DeletePostOptions, PaginatedPostInfo, PostQuery, Task, TaskRequest};
 use weiback::error::Result as WResult;
 use weiback::media_failure::FailedMediaEntry;
@@ -201,6 +200,17 @@ impl BackendOp for DeletePost {
 
 pub struct RebackupPost {
     pub id: i64,
+    pub settings: TaskSettings,
+}
+
+impl RebackupPost {
+    /// 用当前配置副本的任务策略构造操作（调用时快照，冻结进本次调用）。
+    pub fn new(id: i64) -> Self {
+        Self {
+            id,
+            settings: crate::config::task_settings(),
+        }
+    }
 }
 
 #[async_trait]
@@ -210,7 +220,7 @@ impl BackendOp for RebackupPost {
         "RebackupPost"
     }
     async fn execute(self, core: &Core) -> WResult<()> {
-        core.rebackup_post(self.id).await
+        core.rebackup_post(self.id, self.settings).await
     }
 }
 
@@ -259,13 +269,26 @@ impl BackendOp for GetVideoPath {
 /// 启动一个长任务：入队即返回，进度与错误走 [`super::BackendEvent`]。
 ///
 /// 11 个原本各自一条命令的长任务收敛到这里——它们对 actor 的语义完全相同。
-pub struct StartTask(pub TaskRequest);
+pub struct StartTask {
+    pub request: TaskRequest,
+    pub settings: TaskSettings,
+}
+
+impl StartTask {
+    /// 用当前配置副本的任务策略构造操作（调用时快照，冻结进本次任务）。
+    pub fn new(request: TaskRequest) -> Self {
+        Self {
+            request,
+            settings: crate::config::task_settings(),
+        }
+    }
+}
 
 #[async_trait]
 impl BackendOp for StartTask {
     type Output = ();
     fn name(&self) -> &'static str {
-        match self.0 {
+        match &self.request {
             TaskRequest::BackupUser(_) => "BackupUser",
             TaskRequest::BackupFavorites(_) => "BackupFavorites",
             TaskRequest::UnfavoritePosts => "UnfavoritePosts",
@@ -286,7 +309,7 @@ impl BackendOp for StartTask {
     /// 需要网络 + 登录态的任务才等会话恢复；本地清理不需要。
     fn needs_session(&self) -> bool {
         matches!(
-            self.0,
+            &self.request,
             TaskRequest::BackupUser(_)
                 | TaskRequest::BackupFavorites(_)
                 | TaskRequest::UnfavoritePosts
@@ -296,88 +319,7 @@ impl BackendOp for StartTask {
     }
     async fn execute(self, core: &Core) -> WResult<()> {
         // 11 个长任务在 Core 侧也只有一种语义：登记 + spawn，进度走事件。
-        core.start_task(self.0).await
-    }
-}
-
-// ============================ 配置 ============================
-
-pub struct GetConfig;
-
-#[async_trait]
-impl BackendOp for GetConfig {
-    type Output = Config;
-    fn name(&self) -> &'static str {
-        "GetConfig"
-    }
-    async fn execute(self, core: &Core) -> WResult<Config> {
-        core.config_snapshot()
-    }
-}
-
-pub struct SaveConfig {
-    pub core: Config,
-    /// 缩略图三项同属 `[ui]` 节：与核心配置一次写入，不再分两条命令读改写两轮。
-    pub thumb: crate::prefs::ThumbCacheSettings,
-}
-
-#[async_trait]
-impl BackendOp for SaveConfig {
-    type Output = ();
-    fn name(&self) -> &'static str {
-        "SaveConfig"
-    }
-    async fn execute(self, core: &Core) -> WResult<()> {
-        let SaveConfig {
-            core: new_core,
-            thumb,
-        } = self;
-
-        // 路径类变更不重开数据库/会话：记 warn 提示重启，其余下个任务即生效。
-        let old = core.config_snapshot()?;
-        if old.data_dir != new_core.data_dir {
-            warn!("data_dir changed, restart the app to take effect");
-        }
-        if old.db_name != new_core.db_name {
-            warn!("db_name changed, restart the app to take effect");
-        }
-
-        // 1) 落盘：失败则磁盘、内存、Core 三者都没动，不需要回滚。
-        let persist_core = new_core.clone();
-        let persist_thumb = thumb.clone();
-        crate::config::store::get()
-            .update(move |app| {
-                app.core = persist_core;
-                app.ui.thumb_cache_enabled = persist_thumb.enabled;
-                app.ui.thumb_cache_dir = persist_thumb.dir;
-                app.ui.thumb_cache_max_mb = persist_thumb.max_mb;
-            })
-            .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))?;
-
-        // 2) 再生效（`apply_config` 只会在锁中毒时失败，此时应用已不可用）。
-        core.apply_config(new_core)?;
-
-        // 3) 运行时快照与磁盘同步：设置页与磁盘 IO 永远读同一份。
-        crate::prefs::apply_settings(thumb);
-        Ok(())
-    }
-}
-
-pub struct SetDarkMode {
-    pub dark: bool,
-}
-
-#[async_trait]
-impl BackendOp for SetDarkMode {
-    type Output = ();
-    fn name(&self) -> &'static str {
-        "SetDarkMode"
-    }
-    async fn execute(self, _core: &Core) -> WResult<()> {
-        crate::config::store::get()
-            .update(|app| app.ui.dark_mode = self.dark)
-            .map_err(|e| weiback::error::Error::ConfigError(e.to_string()))
-            .map(|_| ())
+        core.start_task(self.request, self.settings).await
     }
 }
 

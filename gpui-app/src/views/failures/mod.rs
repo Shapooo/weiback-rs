@@ -104,7 +104,7 @@ impl FailuresView {
         let this = view.clone();
         cx.spawn(async move |cx| {
             let result = client
-                .call(StartTask(TaskRequest::RetryFailedMedia(
+                .call(StartTask::new(TaskRequest::RetryFailedMedia(
                     RetryFailedMediaOptions { urls },
                 )))
                 .await;

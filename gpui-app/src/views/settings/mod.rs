@@ -1,16 +1,16 @@
-//! 设置页：读写大配置 `AppConfig`（`core` = 后端 `Config`，`ui` = `prefs::UiConfig`）。
+//! 设置页：读写大配置 `AppConfig`（`core` = 启动身份，`task` = 任务策略，`ui` = 前端偏好）。
 //!
-//! - 打开页面即经 `BackendClient::call(GetConfig)` 加载并填充表单；
-//! - 保存：表单合成 `Config` + `ThumbCacheSettings`，一次 `call(SaveConfig { .. })`
-//!   落盘（先落盘、再生效），成功刷新快照；
+//! - 打开页面同步读取 `config::store` 的唯一副本并填充表单（不走后端 actor）；
+//! - 保存：表单校验出 `SettingsPatch`，直接 `config::update` 原子落盘并换入内存，
+//!   落盘成功即"保存成功"，没有"盘已写、Core 未生效"的中间态；
 //! - 重置：将表单恢复为上次加载/保存的快照；
-//! - 保存/重置按钮在表单与快照一致（不脏）或保存中时禁用；
+//! - 保存/重置按钮在表单与快照一致（不脏）时禁用；
 //! - `data_dir` / `db_name` 两行带“选择…”按钮，经 GPUI 原生目录对话框填充
-//!   （与浏览页导出共用模式）；其余路径全部由 `data_dir` 派生，不再单独配置；
+//!   （与浏览页导出共用模式）；其余路径全部由 `data_dir` 派生；
 //! - 每个输入/下拉都有常驻中文标签（`v_form` + `field`，宽屏两列、窄屏单列），
 //!   `placeholder` 只写默认值提示，不再充当标签；
-//! - 暗色模式开关即时调 `Theme::change` 切换，并经 `call(SetDarkMode)` 持久化到大配置 `ui` 节；
-//! - 后端错误与数字解析错误经 `Notification` 上屏。
+//! - 暗色模式开关即时调 `Theme::change` 切换，并经 `config::update` 持久化 `ui.dark_mode`；
+//! - 校验/落盘错误经 `Notification` 上屏。
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
@@ -20,16 +20,13 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error, info};
-use weiback::config::Config;
 
-use crate::backend::{BackendClient, SetDarkMode};
-use crate::prefs::{self, ThumbCacheSettings};
+use crate::config::AppConfig;
 
 mod form;
 mod ops;
 mod render;
-use form::{QUALITIES, RawForm};
-use ops::spawn_load;
+use form::{QUALITIES, RawForm, SettingsPatch};
 
 pub struct SettingsView {
     per_html_input: Entity<InputState>,
@@ -43,17 +40,12 @@ pub struct SettingsView {
     quality_select: Entity<SelectState<Vec<&'static str>>>,
     quality_idx: usize,
     dark_mode: bool,
-    download_pics: bool,
     static_html: bool,
-    /// 缩略图磁盘缓存（`ui` 节；与核心配置在 `SaveConfig` 里一次写盘，不再单独发命令）。
+    /// 缩略图磁盘缓存（`ui` 节）。
     thumb_enabled: bool,
-    thumb_dir_input: Entity<InputState>,
     thumb_max_input: Entity<InputState>,
-    thumb_snapshot: Option<ThumbCacheSettings>,
-    /// 上次加载/保存的快照；`None` = 尚未加载成功。
-    snapshot: Option<Config>,
-    pub(crate) load_error: Option<String>,
-    saving: bool,
+    /// 上次加载/保存的完整配置基线（唯一一份，不再另存缩略图快照）。
+    snapshot: AppConfig,
     _subs: Vec<Subscription>,
 }
 
@@ -62,12 +54,7 @@ impl SettingsView {
         let text = |window: &mut Window, cx: &mut Context<Self>, ph: &str| {
             cx.new(|cx| InputState::new(window, cx).placeholder(ph))
         };
-        // 缩略图设置的初值：启动时 `init_backend` 已把磁盘值灌进 `prefs`，
-        // 与 `thumb_disk` 实际读写的是同一份快照（不再有第二份 Global）。
-        let thumb_init: ThumbCacheSettings = prefs::thumb();
-        let thumb_dir_text = thumb_init.dir.to_string_lossy().into_owned();
-        let thumb_max_text = thumb_init.max_mb.to_string();
-        let this = Self {
+        let mut this = Self {
             per_html_input: text(window, cx, "默认 200"),
             adv_backup_interval: text(window, cx, "默认 3"),
             adv_other_interval: text(window, cx, "默认 1"),
@@ -88,25 +75,15 @@ impl SettingsView {
             // 暗色开关持久化到大配置 ui 节（启动时由 init_backend 应用）：
             // 初值取当前主题，启动时主题已按磁盘值设置，故与实际显示一致。
             dark_mode: cx.theme().mode.is_dark(),
-            download_pics: true,
             static_html: false,
-            thumb_enabled: thumb_init.enabled,
-            thumb_dir_input: text(window, cx, "点击右侧“选择…”或手动输入"),
+            thumb_enabled: true,
             thumb_max_input: text(window, cx, "默认 512"),
-            thumb_snapshot: Some(thumb_init),
-            snapshot: None,
-            load_error: None,
-            saving: false,
+            snapshot: AppConfig::default(),
             _subs: Vec::new(),
         };
-        let mut this = this;
-        // 输入框初值回填（与 `apply_config` 同模式；空目录 = 用默认）。
-        cx.update_entity(&this.thumb_dir_input.clone(), |s, cx| {
-            s.set_value(thumb_dir_text, window, cx);
-        });
-        cx.update_entity(&this.thumb_max_input.clone(), |s, cx| {
-            s.set_value(thumb_max_text, window, cx);
-        });
+        // 同步读唯一副本：设置页不再经后端命令加载。
+        let app_cfg = crate::config::snapshot();
+        this.apply_config(app_cfg, window, cx);
         this._subs.push(cx.subscribe_in(
             &this.quality_select,
             window,
@@ -123,7 +100,6 @@ impl SettingsView {
                 }
             },
         ));
-        spawn_load(cx.weak_entity(), window.window_handle(), cx);
         this
     }
 
@@ -157,21 +133,12 @@ impl SettingsView {
         };
         Theme::change(mode, None, cx);
         info!("theme -> {}", if this.dark_mode { "dark" } else { "light" });
-        // 持久化到大配置 ui 节（经 actor 串行写盘）；失败仅记日志，不打断切换。
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         let dark = this.dark_mode;
-        cx.spawn(async move |_| {
-            if let Err(e) = client.call(SetDarkMode { dark }).await {
-                error!("persist dark_mode failed: {e}");
-            }
-        })
-        .detach();
+        match crate::config::update(|app| app.ui.dark_mode = dark) {
+            Ok(updated) => this.snapshot = updated,
+            Err(e) => error!("persist dark_mode failed: {e}"),
+        }
         this.dark_mode
-    }
-
-    fn flip_download_pics(this: &mut Self, _cx: &mut App) -> bool {
-        this.download_pics = !this.download_pics;
-        this.download_pics
     }
 
     fn flip_static_html(this: &mut Self, _cx: &mut App) -> bool {
@@ -186,11 +153,7 @@ impl SettingsView {
 
     /// 表单是否与快照不一致（不一致才允许保存/重置）。判定在 `form::RawForm`。
     fn is_dirty(&self, cx: &App) -> bool {
-        let Some(base) = self.snapshot.as_ref() else {
-            return false;
-        };
-        self.raw_form(cx)
-            .is_dirty(base, self.thumb_snapshot.as_ref())
+        self.raw_form(cx).is_dirty(&self.snapshot)
     }
 
     fn raw_form(&self, cx: &App) -> RawForm {
@@ -205,33 +168,14 @@ impl SettingsView {
             data_dir: text(&self.adv_data_dir),
             db_name: text(&self.adv_db_name),
             quality_idx: self.quality_idx,
-            download_pics: self.download_pics,
             static_html: self.static_html,
             thumb_enabled: self.thumb_enabled,
-            thumb_dir: text(&self.thumb_dir_input),
             thumb_max: text(&self.thumb_max_input),
         }
     }
 
-    /// 收集并校验表单：一次产出核心配置与缩略图设置（失败返回中文原因）。
-    fn collect(&self, cx: &App) -> Result<(Config, ThumbCacheSettings), String> {
-        let base = self.snapshot.as_ref().ok_or("设置尚未加载完成")?;
-        self.raw_form(cx).validate(base)
-    }
-}
-
-/// 路径选择目标（数据目录 / 缩略图缓存目录）。
-#[derive(Clone, Copy)]
-enum PathField {
-    DataDir,
-    ThumbCache,
-}
-
-impl PathField {
-    fn title(self) -> &'static str {
-        match self {
-            PathField::DataDir => "选择数据目录",
-            PathField::ThumbCache => "选择缩略图缓存目录",
-        }
+    /// 收集并校验表单：产出设置补丁（失败返回中文原因）。
+    fn collect(&self, cx: &App) -> Result<SettingsPatch, String> {
+        self.raw_form(cx).validate()
     }
 }

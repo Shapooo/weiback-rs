@@ -271,7 +271,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupPictures(
+                                .call(StartTask::new(TaskRequest::CleanupPictures(
                                     CleanupPicturesOptions {
                                         policy: ResolutionPolicy::Highest,
                                     },
@@ -291,7 +291,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupPictures(
+                                .call(StartTask::new(TaskRequest::CleanupPictures(
                                     CleanupPicturesOptions {
                                         policy: ResolutionPolicy::Lowest,
                                     },
@@ -341,7 +341,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupOutdatedAvatars))
+                                .call(StartTask::new(TaskRequest::CleanupOutdatedAvatars))
                                 .await
                         },
                     )],
@@ -385,7 +385,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupInvalidPosts(
+                                .call(StartTask::new(TaskRequest::CleanupInvalidPosts(
                                     CleanupInvalidPostsOptions {
                                         clean_retweeted_invalid: false,
                                     },
@@ -405,7 +405,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupInvalidPosts(
+                                .call(StartTask::new(TaskRequest::CleanupInvalidPosts(
                                     CleanupInvalidPostsOptions {
                                         clean_retweeted_invalid: true,
                                     },
@@ -527,7 +527,7 @@ impl ManageView {
                         wh,
                         |client| async move {
                             client
-                                .call(StartTask(TaskRequest::CleanupInvalidPictures))
+                                .call(StartTask::new(TaskRequest::CleanupInvalidPictures))
                                 .await
                         },
                     )],

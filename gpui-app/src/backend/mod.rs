@@ -31,7 +31,6 @@ pub use error::BackendError;
 #[allow(unused_imports)]
 pub use op::BackendOp;
 pub use op::{
-    ClearFailedMedia, DeletePost, GetConfig, GetCurrentTask, GetPictureBlob, GetSmsCode,
-    GetVideoPath, ListFailedMedia, Login, LoginState, QueryPosts, RebackupPost, SaveConfig,
-    SearchUsers, SetDarkMode, StartTask,
+    ClearFailedMedia, DeletePost, GetCurrentTask, GetPictureBlob, GetSmsCode, GetVideoPath,
+    ListFailedMedia, Login, LoginState, QueryPosts, RebackupPost, SearchUsers, StartTask,
 };

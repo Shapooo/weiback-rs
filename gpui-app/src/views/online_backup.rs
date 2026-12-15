@@ -172,11 +172,13 @@ impl OnlineBackupView {
                 },
             };
             let result = client
-                .call(StartTask(TaskRequest::BackupUser(BackupUserPostsOptions {
-                    num_pages,
-                    uid,
-                    backup_type,
-                })))
+                .call(StartTask::new(TaskRequest::BackupUser(
+                    BackupUserPostsOptions {
+                        num_pages,
+                        uid,
+                        backup_type,
+                    },
+                )))
                 .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
@@ -221,7 +223,7 @@ impl OnlineBackupView {
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
             let result = client
-                .call(StartTask(TaskRequest::BackupFavorites(
+                .call(StartTask::new(TaskRequest::BackupFavorites(
                     BackupFavoritesOptions { num_pages },
                 )))
                 .await;
@@ -258,7 +260,9 @@ impl OnlineBackupView {
         cx.notify();
         let done = cx.entity();
         cx.spawn(async move |_, cx| {
-            let result = client.call(StartTask(TaskRequest::UnfavoritePosts)).await;
+            let result = client
+                .call(StartTask::new(TaskRequest::UnfavoritePosts))
+                .await;
             cx.update(|cx| {
                 let _ = window_handle.update(cx, |_, window, cx| match &result {
                     Ok(()) => {

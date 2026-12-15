@@ -30,7 +30,6 @@ use super::error::BackendError;
 use super::event::{BackendEvent, BackendStatus};
 use super::op::Envelope;
 use crate::config as app_config;
-use crate::prefs;
 use crate::runtime;
 
 /// 命令队列容量：远大于一屏可能并发的调用数（图片 blob 是主要来源），
@@ -97,9 +96,6 @@ pub fn init_backend(cx: &mut App) -> BackendInit {
 
     // 运行时唯一副本：此后所有读写都走它（写 = 落盘成功才换入内存）。
     app_config::store::init(app_cfg.clone(), app_config::resolve_path());
-
-    // 缩略图缓存的运行时快照：`prefs` 是唯一真相，设置页也从这里读。
-    prefs::apply_ui(&app_cfg.ui);
 
     let handle = runtime::handle();
     let _guard = handle.enter();

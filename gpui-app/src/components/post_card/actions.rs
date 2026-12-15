@@ -34,7 +34,7 @@ where
 
 /// 单帖重备份入队（纯后端动作；通知与编排由调用方负责）。
 pub async fn rebackup_post(client: &BackendClient, id: i64) -> BackendResult<()> {
-    client.call(RebackupPost { id }).await
+    client.call(RebackupPost::new(id)).await
 }
 
 /// 删除单帖（纯后端动作；状态复位与通知由调用方负责）。

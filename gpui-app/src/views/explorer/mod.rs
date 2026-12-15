@@ -416,7 +416,9 @@ impl ExplorerView {
                     export_dir: dir,
                 },
             };
-            let result = client.call(StartTask(TaskRequest::Export(options))).await;
+            let result = client
+                .call(StartTask::new(TaskRequest::Export(options)))
+                .await;
             cx.update(|cx| {
                 let _ = wh.update(cx, |_, window, cx| match &result {
                     Ok(()) => {
@@ -443,7 +445,7 @@ impl ExplorerView {
             "批量重新备份任务已成功启动",
             |client, query| async move {
                 client
-                    .call(StartTask(TaskRequest::RebackupPosts(query)))
+                    .call(StartTask::new(TaskRequest::RebackupPosts(query)))
                     .await
             },
         );
@@ -459,7 +461,7 @@ impl ExplorerView {
             "重新备份缺失图片任务已成功启动",
             |client, query| async move {
                 client
-                    .call(StartTask(TaskRequest::RebackupMissingImages(query)))
+                    .call(StartTask::new(TaskRequest::RebackupMissingImages(query)))
                     .await
             },
         );
