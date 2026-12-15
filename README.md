@@ -73,7 +73,9 @@ WeiBack 是一款开源的微博（Weibo）数据备份桌面应用，帮助你�
 > 若已经使用过旧版本，可能需要进行一些准备工作，首次使用请忽略。
 
 - 旧版本的 `res/weiback.db` 为数据库文件，保存有备份的所有数据。
-- 如需在新版本中使用该数据库文件，请下载 [Releases](https://github.com/Shapooo/weiback-rs/releases) 页面中的 `db-upgrade-tool` 进行升级。
+- 新版本不再随附 `db-upgrade-tool`。如仍停留在 v0.2.x 旧数据库格式，请从
+  [Releases](https://github.com/Shapooo/weiback-rs/releases/tag/v0.3.2-beta) 页面下载
+  `db-upgrade-tool` 完成一次性升级；之后的数据升级由应用启动时自动完成。
 - **使用方法**：将 `db-upgrade-tool` 可执行文件放在与旧版 `weiback.db` **相同的目录**下并执行，程序会自动寻找数据库文件并完成升级。
 
 ### 登录

@@ -34,7 +34,6 @@ cargo build --release
 | `weiback` | 引擎库（UI 无关）：Core / TaskHandler / Storage / ApiClient / Exporter / Downloader | 配置只有数据结构（`CoreConfig` / `TaskSettings` / `CorePaths`），文件 IO 在前端 |
 | `weiback-player` | livephoto 解码内核：ffmpeg 子进程 → RGBA 帧 | **不依赖 gpui / tokio** |
 | `gpui-app` | 唯一前端 | 二进制 `weiback-gpui` |
-| `tools` | `db-upgrade-tool`（v0.2.x → v0.3.x） | 临时 crate，随时可能删除；别为它给主 crate 开后门 |
 
 ## 结构（只到"能定位"的粒度）
 
@@ -92,5 +91,5 @@ weiback/src
 ## 外部依赖与发布
 
 - `weibosdk-rs`（Shapooo fork）负责会话、登录与 Weibo API。
-- CI：`release.yml` 在 `v[0-9]+.*` tag 上构建 GPUI 安装包（`publish-gpui`）与
-  `db-upgrade-tool`（`upload-db-upgrade-tool`）。releases 页：https://github.com/Shapooo/weiback-rs/releases
+- CI：`release.yml` 在 `v[0-9]+.*` tag 上构建 GPUI 安装包（`publish-gpui`）。
+  releases 页：https://github.com/Shapooo/weiback-rs/releases

@@ -16,6 +16,10 @@ All notable changes to this project will be documented in this file.
 - 设置页「图片保存路径 / 视频保存路径」合并为「数据目录」与「数据库文件名」
 - 媒体失败通知按 3 秒节流，提示文案指向「下载失败」页，避免批量失败刷屏
 
+### Removed
+- 移除了 `db-upgrade-tool` 及 `tools` crate；数据库迁移统一由应用内 `sqlx::migrate!()` 完成（仍停留在 v0.2.x 旧库的用户需先通过 `v0.3.2-beta` Release 中的工具升级）
+- 移除了 `weiback` 的 `internal-models` feature 与 `internals` 公开重导出（仅 `db-upgrade-tool` 使用的后门）
+
 ## [v0.3.2-beta] - 2026-08-20
 
 ### Added

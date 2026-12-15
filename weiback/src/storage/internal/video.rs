@@ -40,6 +40,7 @@ enum VideoIden {
 /// # Returns
 ///
 /// A `Result` containing a `Vec<PathBuf>` of video paths.
+#[cfg(test)]
 pub async fn get_video_paths_by_post_id<'e, E>(executor: E, post_id: i64) -> Result<Vec<PathBuf>>
 where
     E: Executor<'e, Database = Sqlite>,
@@ -88,6 +89,7 @@ where
 /// # Returns
 ///
 /// A `Result` indicating success or failure.
+#[cfg(test)]
 pub async fn delete_videos_by_post_id<'e, E>(executor: E, post_id: i64) -> Result<()>
 where
     E: Executor<'e, Database = Sqlite>,
@@ -192,6 +194,7 @@ where
 /// # Returns
 ///
 /// A `Result` indicating success or failure.
+#[cfg(test)]
 pub async fn delete_video_by_url<'e, E>(executor: E, url: &Url) -> Result<()>
 where
     E: Executor<'e, Database = Sqlite>,

@@ -59,8 +59,9 @@
 sqlx + sea-query。迁移在 `weiback/migrations/`，**编译期嵌入**，运行时 `sqlx::migrate!()` 自动应用。
 加表/加列 = 新增一个 migration 文件，不要改历史文件。
 
-`tools/db-upgrade-tool` 只处理 v0.2.x → v0.3.x，且绕开 `Storage` 直调 `weiback::internals`
-（`internal-models` feature）。这是唯一后门，别扩散——`tools` 是临时 crate，随时可能删。
+所有数据库升级统一由应用内的 `sqlx::migrate!()` 完成；独立迁移工具 `db-upgrade-tool`
+与 `weiback` 的 `internals` 后门已删除。仍停留在 v0.2.x 的旧库需先通过 `v0.3.2-beta`
+Release 中的工具完成一次性升级。
 
 ## 导出
 

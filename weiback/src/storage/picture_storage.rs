@@ -22,12 +22,6 @@ use crate::utils::pic_url_to_path_str;
 pub struct FileSystemPictureStorage;
 
 impl FileSystemPictureStorage {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl FileSystemPictureStorage {
     /// Retrieves the binary content (blob) of a picture from the file system.
     ///
     /// # Arguments

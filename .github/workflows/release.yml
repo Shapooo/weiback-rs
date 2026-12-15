@@ -97,24 +97,3 @@ jobs:
           files: dist/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  # --- 第三步：上传数据库升级工具 (CLI) ---
-  upload-db-upgrade-tool:
-    needs: create-release
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-      - name: Upload db-upgrade-tool
-        uses: taiki-e/upload-rust-binary-action@v1
-        with:
-          bin: db-upgrade-tool
-          # 这里使用原始 tag，不需要手动拼接
-          archive: db-upgrade-tool-$tag-$target
-          tar: unix
-          zip: windows
-          token: ${{ secrets.GITHUB_TOKEN }}
