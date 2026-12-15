@@ -16,7 +16,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::{IndexPath, h_flex, v_flex};
 use gpui_kit::*;
 use weiback::core::TaskRequest;
-use weiback::core::task::{BackupFavoritesOptions, BackupType, BackupUserPostsOptions};
+use weiback::core::task::{BackupFavoritesOptions, BackupUserPostsOptions};
 
 use super::common::is_wide;
 use crate::backend::{BackendClient, LoginState, StartTask};
@@ -26,17 +26,8 @@ use crate::components::user_selector::UserSelector;
 use crate::ui_bridge::{notify_error, notify_success};
 use tracing::{error, info, warn};
 
-/// 备份类型下拉（顺序与 Tauri 版一致）。
-const BACKUP_TYPES: [&str; 5] = ["全部", "原创", "图片", "视频", "文章"];
-
-/// `BACKUP_TYPES` 下标 <-> `BackupType` 映射（顺序与 Tauri 版一致）。
-const BACKUP_TYPE_VALS: [BackupType; 5] = [
-    BackupType::Normal,
-    BackupType::Original,
-    BackupType::Picture,
-    BackupType::Video,
-    BackupType::Article,
-];
+mod state;
+use state::{BACKUP_TYPES, action_busy, backup_type_at, backup_type_idx, parse_pages};
 
 pub struct OnlineBackupView {
     monitor: Entity<TaskMonitor>,
@@ -87,7 +78,7 @@ impl OnlineBackupView {
              _,
              cx| {
                 if let SelectEvent::Confirm(Some(value)) = event
-                    && let Some(idx) = BACKUP_TYPES.iter().position(|s| s == value)
+                    && let Some(idx) = backup_type_idx(value)
                 {
                     this.backup_type_idx = idx;
                     cx.notify();
@@ -96,20 +87,6 @@ impl OnlineBackupView {
         ));
         this
     }
-}
-
-fn parse_pages(input: &Entity<InputState>, cx: &App) -> Result<u32, String> {
-    let raw = input.read(cx).value().trim().to_string();
-    if raw.is_empty() {
-        return Ok(1);
-    }
-    let n: u32 = raw
-        .parse()
-        .map_err(|_| format!("备份页数必须为正数，当前值：{raw:?}"))?;
-    if n == 0 {
-        return Err("备份页数必须为正数".to_string());
-    }
-    Ok(n)
 }
 
 impl OnlineBackupView {
@@ -123,8 +100,8 @@ impl OnlineBackupView {
         // 选择器内同步解析：选中 → id；无选中纯数字 → UID；
         // 空 → 回退登录用户；无选中非数字 → 拦截。
         let resolved = self.selector.read(cx).resolve_uid(cx);
-        let backup_type = BACKUP_TYPE_VALS[self.backup_type_idx];
-        let num_pages = match parse_pages(&self.user_pages_input, cx) {
+        let backup_type = backup_type_at(self.backup_type_idx);
+        let num_pages = match parse_pages(&self.user_pages_input.read(cx).value()) {
             Ok(n) => n,
             Err(msg) => {
                 warn!("backup user rejected (pages): {msg}");
@@ -209,7 +186,7 @@ impl OnlineBackupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let num_pages = match parse_pages(&self.fav_pages_input, cx) {
+        let num_pages = match parse_pages(&self.fav_pages_input.read(cx).value()) {
             Ok(n) => n,
             Err(msg) => {
                 warn!("backup favorites rejected (pages): {msg}");
@@ -291,7 +268,7 @@ impl OnlineBackupView {
         let v = view.clone();
         let wh = window.window_handle();
         // 本地忙（乐观）或全局有任务在跑时禁用。
-        let busy = self.busy_user || self.monitor.read(cx).is_busy();
+        let busy = action_busy(self.busy_user, self.monitor.read(cx).is_busy());
         GroupBox::new()
             .outline()
             .title("用户备份")
@@ -325,6 +302,8 @@ impl OnlineBackupView {
         let unfav_window = window.window_handle();
         // 本地忙（乐观）或全局有任务在跑时禁用。
         let global_busy = self.monitor.read(cx).is_busy();
+        let fav_busy = action_busy(self.busy_fav, global_busy);
+        let unfav_busy = action_busy(self.busy_unfav, global_busy);
         GroupBox::new()
             .outline()
             .title("收藏备份")
@@ -336,8 +315,8 @@ impl OnlineBackupView {
                         Button::new("backup-fav")
                             .primary()
                             .w_full()
-                            .label(busy_label(self.busy_fav || global_busy, "开始备份"))
-                            .disabled(self.busy_fav || global_busy)
+                            .label(busy_label(fav_busy, "开始备份"))
+                            .disabled(fav_busy)
                             .on_click(move |_, window, cx: &mut App| {
                                 fav_view
                                     .update(cx, |v, cx| v.start_fav_backup(fav_window, window, cx));
@@ -346,8 +325,8 @@ impl OnlineBackupView {
                     .child(
                         Button::new("unfav")
                             .w_full()
-                            .label(busy_label(self.busy_unfav || global_busy, "取消已备份收藏"))
-                            .disabled(self.busy_unfav || global_busy)
+                            .label(busy_label(unfav_busy, "取消已备份收藏"))
+                            .disabled(unfav_busy)
                             .on_click(move |_, _, cx: &mut App| {
                                 unfav_view.update(cx, |v, cx| v.cancel_favorites(unfav_window, cx));
                             }),

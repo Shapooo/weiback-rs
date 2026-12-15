@@ -19,17 +19,8 @@ use weiback::models::User;
 use crate::backend::{BackendClient, GetSmsCode, Login, LoginState};
 use crate::ui_bridge::{notify_error, notify_info, notify_success};
 
-/// 登录状态机（与 Tauri 版 Phone/Code/LoggedIn 三态对应）。
-enum LoginPhase {
-    /// 正在查询会话，初始态。
-    Checking,
-    /// 未登录：手机号输入。
-    Phone,
-    /// 已发送验证码，等待输入。
-    Code { phone: String },
-    /// 已登录（`User` 体积大，装箱避免枚举膨胀）。
-    LoggedIn { user: Box<User> },
-}
+mod state;
+use state::{LoginPhase, is_valid_phone};
 
 pub struct UserView {
     phase: LoginPhase,
@@ -70,7 +61,7 @@ impl UserView {
     }
 
     fn back_to_phone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.phase = LoginPhase::Phone;
+        self.phase.logout();
         self.busy = false;
         self.code_input
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -108,9 +99,7 @@ impl UserView {
                 let _ = window_handle.update(cx, |_, window, cx| match result {
                     Ok(()) => {
                         done.update(cx, |v, cx| {
-                            v.phase = LoginPhase::Code {
-                                phone: phone.clone(),
-                            };
+                            v.phase.sms_sent(phone.clone());
                             v.busy = false;
                             cx.notify();
                         });
@@ -147,9 +136,7 @@ impl UserView {
                     Ok(user) => {
                         let name = user.screen_name.clone();
                         done.update(cx, |v, cx| {
-                            v.phase = LoginPhase::LoggedIn {
-                                user: Box::new(user),
-                            };
+                            v.phase.logged_in(user);
                             v.busy = false;
                             cx.notify();
                         });
@@ -171,10 +158,6 @@ impl UserView {
     }
 }
 
-fn is_valid_phone(phone: &str) -> bool {
-    phone.len() == 11 && phone.starts_with('1') && phone.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// 查询会话恢复登录态（打开页面时调用）。
 fn spawn_login_state(
     view: WeakEntity<UserView>,
@@ -189,9 +172,7 @@ fn spawn_login_state(
                 Ok(Some(user)) => {
                     debug!("session restored: {} ({})", user.screen_name, user.id);
                     let _ = view.update(cx, |v, cx| {
-                        v.phase = LoginPhase::LoggedIn {
-                            user: Box::new(user),
-                        };
+                        v.phase.restore(Some(user));
                         v.busy = false;
                         cx.notify();
                     });
@@ -199,7 +180,7 @@ fn spawn_login_state(
                 Ok(None) => {
                     debug!("no session, show phone login");
                     let _ = view.update(cx, |v, cx| {
-                        v.phase = LoginPhase::Phone;
+                        v.phase.restore(None);
                         v.busy = false;
                         cx.notify();
                     });
@@ -207,7 +188,7 @@ fn spawn_login_state(
                 Err(e) => {
                     error!("query login state failed: {e}");
                     let _ = view.update(cx, |v, cx| {
-                        v.phase = LoginPhase::Phone;
+                        v.phase.restore(None);
                         v.busy = false;
                         cx.notify();
                     });
@@ -343,7 +324,7 @@ impl UserView {
                                 // 与 Tauri 版一致：仅清前端状态（后端无 logout 接口，
                                 // 会话文件保留）。
                                 view.update(cx, |v, cx| {
-                                    v.phase = LoginPhase::Phone;
+                                    v.phase.logout();
                                     v.busy = false;
                                     cx.notify();
                                 });

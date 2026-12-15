@@ -23,14 +23,16 @@ backend/              传输层（见 backend.md）
 `app.rs` 只留"页面 → 实体"的 `match`（每页是不同 `Entity<T>`，无法表驱动）。
 加一页 = 枚举变体 + `PAGES` 一行 + `match` 一臂。
 
-三个重页面按职责拆，其余单文件：
+重页面按职责拆，其余单文件：
 
 | 页面 | 拆分 |
 |---|---|
 | `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery`（纯函数）、`ops.rs` 查询与批量动作、`render.rs` 元素 |
 | `settings/` | `mod.rs` 生命周期与字段、`form.rs` 校验/dirty/`SettingsPatch`、`ops.rs` 同步读 store/保存/选目录、`render.rs` |
 | `failures/` | `mod.rs` 状态与重试/清空、`render.rs` + 纯格式化函数（`reason_label`/`media_label`/`ago`） |
-| 其余 | `online_backup.rs` / `manage.rs` / `user.rs` / `about.rs` 单文件（+ `common.rs` 小工具） |
+| `user/` | `mod.rs` 视图与异步流程、`state.rs` 登录阶段迁移与手机号校验（纯函数 + 单测） |
+| `online_backup/` | `mod.rs` 视图与异步流程、`state.rs` 页数解析/备份类型映射/忙判定（纯函数 + 单测） |
+| 其余 | `manage.rs` / `about.rs` 单文件（+ `common.rs` 小工具） |
 
 规则：`ops.rs` / `render.rs` **不写** `mod.rs` 的字段，只调方法。否则又变成隐式约定。
 
