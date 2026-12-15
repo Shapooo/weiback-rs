@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error};
-use weiback::core::task::PostQuery;
 
 use super::state::CollectedFilters;
 use super::{ExplorerView, POSTS_PER_PAGE};
@@ -36,16 +35,7 @@ pub(crate) fn execute_query(
     let wh = window_handle;
     cx.spawn(async move |cx| {
         debug!("query posts: user={:?} page={page}", filters.user_id);
-        let query = PostQuery {
-            user_id: filters.user_id,
-            start_date: filters.start_date,
-            end_date: filters.end_date,
-            search_term: filters.search_term.clone(),
-            is_favorited: filters.is_favorited,
-            reverse_order: filters.reverse_order,
-            page,
-            posts_per_page: POSTS_PER_PAGE,
-        };
+        let query = filters.to_query(page, POSTS_PER_PAGE);
         let result = client.call(QueryPosts { query }).await;
         cx.update(|cx| {
             let _ = wh.update(cx, |_, window, cx| match result {
