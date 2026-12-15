@@ -4,18 +4,20 @@
 > 不用读当：只改 UI 或播放器；只改配置字段（去 `data.md`）。
 > 涉及文件：`weiback/src/{core,builder}.rs`、`core/{task,task_manager,task_handler,post_processer}.rs`、
 > `storage.rs`、`media_downloader.rs`、`image_validator.rs`
-> 最后核对：2026-12-13
+> 最后核对：2026-12-15
 
 ## 装配
 
-`CoreBuilder::new(config).build() -> (Arc<Core>, DownloaderWorker)`。
-worker **必须由调用方 spawn**（`handle.spawn(worker.run())`）——builder 只造不跑。
-失败清单的 recorder 也在这里注入。
+`CoreBuilder::new(core_config: CoreConfig).build() -> (Arc<Core>, DownloaderWorker)`。
+启动期身份消费一次，派生 `Arc<CorePaths>` 挂到 `Core`（运行期不可变）；worker **必须由调用方 spawn**
+（`handle.spawn(worker.run())`）——builder 只造不跑。失败清单的 recorder 也在这里注入。
 
 ## 任务只有两个入口
 
-- 长任务：`Core::start_task(TaskRequest)`——登记进 `TaskManager` + spawn handler，进度/错误走事件。
-- 短任务：`Core` 的具名方法（`query_posts` / `get_picture_blob` / …），用 `run_short_task!` 统一打日志。
+- 长任务：`Core::start_task(TaskRequest, TaskSettings)`——登记进 `TaskManager` + spawn handler，进度/错误走事件。
+- 短任务：`Core` 的具名方法（`query_posts` / `get_picture_blob` / …），用 `run_short_task!` 统一打日志；
+  只有读策略的 `rebackup_post(id, TaskSettings)` 收策略，纯路径操作内部用默认 `TaskSettings` 占位。
+- `TaskContext` 持 `paths: Arc<CorePaths>` + `settings: TaskSettings`（值拷贝，无配置锁）。
 
 `TaskRequest` 有 11 个变体；元数据（`TaskType` / 标题 / 初始总数）**只在 `task_meta` 写一次**。
 加一个任务 = 加变体 + `task_meta` 一行 + handler 分支 + `backend/op.rs` 里 `StartTask::name` 一臂。
@@ -24,7 +26,8 @@ worker **必须由调用方 spawn**（`handle.spawn(worker.run())`）——build
 ## 存储层（已收窄，别扩回去）
 
 `Storage` 收 `&StoragePaths { pictures, videos }`，**不再收 `TaskContext`**——
-存储层不需要知道"任务"这个概念。`TaskContext::storage_paths()` 是唯一派生处（core → storage，单向）。
+存储层不需要知道"任务"这个概念。`TaskContext::storage_paths()` 返回 `&StoragePaths`（引用共享，
+不再每次派生）。
 `Storage` 方法多但都是 SQL / 文件访问，不建议再拆 trait。
 
 ## 下载

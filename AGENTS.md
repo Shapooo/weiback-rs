@@ -8,7 +8,7 @@ WeiBack-rs 是一个备份微博（Weibo）数据的桌面应用。Rust workspac
 ## 每次都要守的四条
 
 1. **提交前 `cargo fmt --all`。** 仓库整体格式化，漏跑会让下一次改动产生整文件 diff。
-2. **UI 只经 `BackendClient::call(op)` 访问后端**：不碰 `Arc<Core>`，不直接读写配置文件。
+2. **UI 只经 `BackendClient::call(op)` 访问后端**：不碰 `Arc<Core>`；配置只经 `config` 模块读写，不直接碰文件。
 3. **纯逻辑放可测模块**（`state.rs` / `form.rs` / `model.rs` / `acl.rs`），不写进 `render` / `update`。
 4. **`cargo clippy --workspace --all-targets -- -D warnings` 保持零告警。**
 
@@ -31,7 +31,7 @@ cargo build --release
 
 | crate | 职责 | 注意 |
 |---|---|---|
-| `weiback` | 引擎库（UI 无关）：Core / TaskHandler / Storage / ApiClient / Exporter / Downloader | 配置只有数据结构，文件 IO 在前端 |
+| `weiback` | 引擎库（UI 无关）：Core / TaskHandler / Storage / ApiClient / Exporter / Downloader | 配置只有数据结构（`CoreConfig` / `TaskSettings` / `CorePaths`），文件 IO 在前端 |
 | `weiback-player` | livephoto 解码内核：ffmpeg 子进程 → RGBA 帧 | **不依赖 gpui / tokio** |
 | `gpui-app` | 唯一前端 | 二进制 `weiback-gpui` |
 | `tools` | `db-upgrade-tool`（v0.2.x → v0.3.x） | 临时 crate，随时可能删除；别为它给主 crate 开后门 |
@@ -63,7 +63,10 @@ weiback/src
 - `backend/` 内不得出现 `Window` / `Notification`；命令通道必须有界（事件通道无界是有意的）。
 - `weiback/src/storage*` 不得出现 `TaskContext`（入参是 `&StoragePaths`）。
 - `Post` / `UrlStruct` 只允许 `acl.rs` import。
-- 配置写只走 `SaveConfig` / `SetDarkMode`（actor 串行，先落盘再生效）；UI 不写文件。
+- 配置读写只归前端 `config` 模块；`weiback` 只按值接收：启动一次 `CoreConfig`，每次任务/操作一次 `TaskSettings`，不保存可变配置。
+- 任务策略只经 `TaskSettings` 进入任务，路径只经 `CorePaths` / `StoragePaths`；`TaskContext` 不持整份应用配置。
+- 配置内存副本唯一；任何读取路径不得用“锁失败 → 默认值”兜底。
+- actor 不再处理任何配置写入。
 - 只依赖 `gpui-kit`，不要再加 `gpui`（双版本类型冲突）。
 
 ## 按任务选文档

@@ -3,7 +3,7 @@
 > 读这篇当：加/改页面与组件、改渲染与布局、动图片管线、改关闭拦截。
 > 不用读当：动 GPUI API 本身（去 `gpui.md`）；改后端命令（去 `backend.md`）。
 > 涉及文件：`app.rs`、`nav.rs`、`prefs.rs`、`views/`、`components/`
-> 最后核对：2026-12-13
+> 最后核对：2026-12-15
 
 ## 分层与叶子
 
@@ -28,7 +28,7 @@ backend/              传输层（见 backend.md）
 | 页面 | 拆分 |
 |---|---|
 | `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery`（纯函数）、`ops.rs` 查询与批量动作、`render.rs` 元素 |
-| `settings/` | `mod.rs` 生命周期与字段、`form.rs` 校验/dirty/合成 `Config`、`ops.rs` 加载保存、`render.rs` |
+| `settings/` | `mod.rs` 生命周期与字段、`form.rs` 校验/dirty/`SettingsPatch`、`ops.rs` 同步读 store/保存/选目录、`render.rs` |
 | `failures/` | `mod.rs` 状态与重试/清空、`render.rs` + 纯格式化函数（`reason_label`/`media_label`/`ago`） |
 | 其余 | `online_backup.rs` / `manage.rs` / `user.rs` / `about.rs` 单文件（+ `common.rs` 小工具） |
 
@@ -59,7 +59,7 @@ backend/              传输层（见 backend.md）
 
 1. `image_loader`：在途去重（同 `(blob_id, full)` 只发一次请求）+ 分发；完成时按宿主策略刷新
 2. `image_cache`：内存 LRU；同 id 复用同一 `Arc`，框架侧纹理也随之命中
-3. `thumb_disk`：磁盘缓存（默认 512MB，按 mtime 修剪）；懒生成：内存 → 磁盘 → Actor 取原图再落盘
+3. `thumb_disk`：磁盘缓存（默认 512MB，按 mtime 修剪，目录由 `prefs::default_thumb_dir()` 派生）；懒生成：内存 → 磁盘 → Actor 取原图再落盘；开关/上限每次从 `config::store` 唯一副本读
 
 `AsyncImage` 是普通 entity（**不是 view**），三态 加载中/成图/失败。
 刷新时机由宿主决定：卡片实现 `ImageLoadObserver` 做 60ms 尾缘合并，灯箱/独立头像直接 `notify` 自己。

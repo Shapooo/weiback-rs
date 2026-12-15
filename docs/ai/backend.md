@@ -3,7 +3,7 @@
 > 读这篇当：新增/修改后端操作、调超时、改错误文案、动 actor 或事件泵。
 > 不用读当：只改页面渲染（去 `ui.md`）；只改 `weiback` 内部（去 `core.md`）。
 > 涉及文件：`backend/{mod,op,client,actor,event,error}.rs`、`ui_bridge.rs`
-> 最后核对：2026-12-13
+> 最后核对：2026-12-15
 
 ## 一条规则：UI 不认识 `Core`
 
@@ -52,26 +52,29 @@ impl BackendOp for QueryPosts {
 
 `BackendError` 只有 5 个变体：`Stopped` / `Timeout` / `Crashed` / `Backend(weiback::Error)` / `Protocol`。
 `Display` 直接给用户看，所以措辞要能自查原因（带上操作名、提示重启）。
-配置落盘失败走 `Backend(weiback::Error::ConfigError)`——不要为它加变体，处置方式一样。
+配置不再经后端 op 落盘；设置页直接展示 `config::update` 的报错。
 
 `ui_bridge::error_label` 把 `TaskErrorType`（`DownloadMedia` / `Favorite` / `Post` / `Other`）
 映射成通知标题与补救提示。加错误类别改那里，不要在页面里各写一套文案。
 
-## 配置写盘
+## 配置不经 actor
 
-`SaveConfig { core, thumb }` 一次写完 `[core]` 与 `[ui]` 缩略图三项：
-**先落盘（tmp+rename）→ 成功才换内存 → 再 `core.apply_config`**。
-失败时磁盘、内存、`Core` 三者都没动，所以不需要回滚。`SetDarkMode` 是同构的单字段更新。
-`data_dir` / `db_name` 变更只记 warn（不重开数据库/会话），提示用户重启。
+配置读写只归前端 `config` 模块：设置页同步读 `config::store` 的唯一 `AppConfig` 副本，
+保存直接 `config::update`（原子落盘成功才换入内存，落盘成功即生效）；主题切换也只改
+`ui.dark_mode`。已删除 `GetConfig` / `SaveConfig` / `SetDarkMode` / `ApplyConfig`，
+actor 不接触任何配置。
 
-## 现有操作（16 个）
+任务策略随操作按值传递：`StartTask { request, settings }` 与 `RebackupPost { id, settings }`
+的 `settings: TaskSettings` 在调用时经 `config::task_settings()` 从唯一副本快照，
+后端冻结进本次任务的 `TaskContext`；路径类字段改后仍需重启（`Core` 只持启动时 `CorePaths`）。
+
+## 现有操作（13 个）
 
 | 组 | 操作 |
 |---|---|
 | 会话 | `GetSmsCode` `Login` `LoginState` `SearchUsers` |
 | 查询 | `QueryPosts` `DeletePost` `RebackupPost` |
 | 媒体 | `GetPictureBlob` `GetVideoPath` |
-| 配置 | `GetConfig` `SaveConfig` `SetDarkMode` |
 | 任务 | `StartTask` `GetCurrentTask` |
 | 失败清单 | `ListFailedMedia` `ClearFailedMedia` |
 
