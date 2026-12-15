@@ -67,6 +67,7 @@ weiback/src
 - 任务策略只经 `TaskSettings` 进入任务，路径只经 `CorePaths` / `StoragePaths`；`TaskContext` 不持整份应用配置。
 - 配置内存副本唯一；任何读取路径不得用“锁失败 → 默认值”兜底。
 - actor 不再处理任何配置写入。
+- 新后端操作默认进串行车道；只有显式声明并行、且单请求自包含（不共享可变状态、不依赖回包顺序）的才离开；并行车道不得产生 `BackendError::Crashed`。
 - 只依赖 `gpui-kit`，不要再加 `gpui`（双版本类型冲突）。
 
 ## 按任务选文档

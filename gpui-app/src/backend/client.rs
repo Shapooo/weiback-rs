@@ -1,5 +1,7 @@
 //! UI 侧持有的后端句柄：唯一的 `call` 入口。
 
+use std::time::Instant;
+
 use gpui_kit::Global;
 use tokio::sync::{mpsc, oneshot};
 
@@ -32,6 +34,7 @@ impl BackendClient {
             .send(Envelope {
                 op: Box::new(op),
                 reply,
+                enqueued_at: Instant::now(),
             })
             .await
             .map_err(|_| BackendError::Stopped)?;

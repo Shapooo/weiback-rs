@@ -14,8 +14,11 @@ pub enum BackendError {
     Stopped,
     /// 单次操作超过其超时预算。`&'static str` 是操作名。
     Timeout(&'static str),
-    /// 操作执行中 panic，已被 actor 捕获；Core 内部状态可能不一致。
+    /// 串行车道操作执行中 panic，已被 actor 捕获；`Core` 内部状态可能不一致，需重启。
     Crashed(&'static str),
+    /// 并行（隔离）车道操作执行中 panic，已被捕获；与 `Core` 可变状态共享无关，
+    /// 后端整体仍可用，不需要重启。
+    Panicked(&'static str),
     /// `Core` 返回的业务错误（网络、数据库、解析……）。配置落盘失败也走这条
     /// （`weiback::error::Error::ConfigError`），因为处置方式相同：把原文给用户看。
     Backend(weiback::error::Error),
@@ -29,6 +32,7 @@ impl fmt::Display for BackendError {
             Self::Stopped => write!(f, "后端已停止"),
             Self::Timeout(op) => write!(f, "后端操作超时（{op}）"),
             Self::Crashed(op) => write!(f, "{op} 执行时后端崩溃，请重启应用"),
+            Self::Panicked(op) => write!(f, "{op} 执行时发生内部错误"),
             Self::Backend(e) => write!(f, "{e}"),
             Self::Protocol => write!(f, "后端返回了非预期的结果类型"),
         }
@@ -68,6 +72,10 @@ mod tests {
                 .to_string()
                 .contains("重启")
         );
+        let panicked = BackendError::Panicked("GetPictureBlob").to_string();
+        assert!(panicked.contains("GetPictureBlob"));
+        assert!(panicked.contains("内部错误"));
+        assert!(!panicked.contains("重启"));
         assert_eq!(
             BackendError::Protocol.to_string(),
             "后端返回了非预期的结果类型"

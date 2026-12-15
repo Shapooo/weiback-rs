@@ -21,7 +21,7 @@ pub enum BackendEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendStatus {
     Running,
-    /// actor 捕获到一个 panic：请求已失败，但进程还活着。
+    /// 串行车道捕获到一个 panic：请求已失败，但进程还活着。
     Crashed,
     Error {
         message: String,

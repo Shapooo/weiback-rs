@@ -102,7 +102,8 @@ pub(crate) fn subscribe_full(id: String, image: WeakEntity<AsyncImage>) -> bool 
     subscribe(id, true, Waiter { image, owner: None })
 }
 
-/// 经 Actor 拉取 blob（await 期间不占 UI 线程；串行排队见阶段 5-1b，暂缓）。
+/// 经 Actor 拉取 blob（await 期间不占 UI 线程；`GetPictureBlob` 走并行车道，
+/// 不再与写命令共用串行队列）。
 pub(crate) async fn fetch_bytes(client: &BackendClient, id: &str) -> Option<Vec<u8>> {
     client
         .call(GetPictureBlob { id: id.to_string() })

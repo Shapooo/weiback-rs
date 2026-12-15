@@ -5,12 +5,12 @@
 //!
 //! - 加一个后端操作 = 加一个结构体（+ 一处调用），**不用改枚举、不用加方法、
 //!   不用加派发臂**；
-//! - 超时、是否需要会话、是否长任务，作为操作自己的属性声明（`timeout` /
-//!   `needs_session`），actor 不需要认识具体类型；
+//! - 超时、是否需要会话、是否并行、是否长任务，作为操作自己的属性声明（`timeout` /
+//!   `needs_session` / `parallel`），actor 不需要认识具体类型；
 //! - 11 个长任务合并为 [`StartTask`]：它们的共同语义就是"入队即返回，进度走事件"。
 
 use std::any::Any;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::sync::oneshot;
@@ -27,8 +27,10 @@ use super::error::BackendError;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 网络类（短信 / 登录）留足一次 RTT 与重试。
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(60);
-/// 单张 blob 可能要走磁盘解密 + 解码，给更宽的预算。
-const BLOB_TIMEOUT: Duration = Duration::from_secs(120);
+/// 单张 blob 可能要走磁盘解密 + 解码。并行车道下 4 张卡住就会让整屏图停住，
+/// 因此从 120s 收到 15s。注意超时只放弃 future，不回收 `tokio::fs` 底下的
+/// blocking 线程——它约束的是 UI，不是资源。
+const BLOB_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// 类型擦除后的执行结果：`Box<dyn Any>` 由调用方按 `Output` 下转型。
 pub(crate) type BoxedOutcome = Result<Box<dyn Any + Send>, weiback::error::Error>;
@@ -54,6 +56,15 @@ pub trait BackendOp: Send + 'static {
         false
     }
 
+    /// 是否进入并行车道。
+    ///
+    /// 判据不是读/写，而是：不与短写操作共享可变状态、调用方不需要
+    /// read-your-writes、且不依赖回包顺序。并行车道有独立并发上限
+    /// （`Semaphore(4)`）且不保证回包顺序；默认进串行车道。
+    fn parallel(&self) -> bool {
+        false
+    }
+
     async fn execute(self, core: &Core) -> WResult<Self::Output>;
 }
 
@@ -63,6 +74,7 @@ pub(crate) trait ErasedOp: Send + 'static {
     fn name(&self) -> &'static str;
     fn timeout(&self) -> Option<Duration>;
     fn needs_session(&self) -> bool;
+    fn parallel(&self) -> bool;
     async fn run(self: Box<Self>, core: &Core) -> BoxedOutcome;
 }
 
@@ -80,16 +92,21 @@ impl<O: BackendOp> ErasedOp for O {
         BackendOp::needs_session(self)
     }
 
+    fn parallel(&self) -> bool {
+        BackendOp::parallel(self)
+    }
+
     async fn run(self: Box<Self>, core: &Core) -> BoxedOutcome {
         let out = (*self).execute(core).await?;
         Ok(Box::new(out))
     }
 }
 
-/// 通道上的一条消息：操作 + 一次性回包器。
+/// 通道上的一条消息：操作 + 一次性回包器 + 入队时刻（供串行车道观测排队时长）。
 pub(crate) struct Envelope {
     pub op: Box<dyn ErasedOp>,
     pub reply: oneshot::Sender<Result<Box<dyn Any + Send>, BackendError>>,
+    pub enqueued_at: Instant,
 }
 
 // ============================ 会话 / 账号 ============================
@@ -238,6 +255,11 @@ impl BackendOp for GetPictureBlob {
     }
     fn timeout(&self) -> Option<Duration> {
         Some(BLOB_TIMEOUT)
+    }
+    /// 纯只读取磁盘字节，单请求自包含，不与写操作共享可变状态；
+    /// 走并行车道，避免一屏几十张图把 `DeletePost` / `QueryPosts` 堵在串行队列后面。
+    fn parallel(&self) -> bool {
+        true
     }
     async fn execute(self, core: &Core) -> WResult<Option<Vec<u8>>> {
         core.get_picture_blob(&self.id)

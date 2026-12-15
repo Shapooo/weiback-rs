@@ -28,30 +28,48 @@ impl BackendOp for QueryPosts {
 加完记得在 `backend/mod.rs` 的 `pub use` 里导出，否则调用方找不到。
 回包被擦成 `Box<dyn Any + Send>`；下转型失败是 `BackendError::Protocol`（内部契约破了，正常不会发生）。
 
-## 三个可声明属性
+## 四个可声明属性
 
 | 属性 | 默认 | 说明 |
 |---|---|---|
 | `timeout()` | 30s | `None` = 不判死，只给长任务用 |
 | `needs_session()` | false | 为真才等启动时的 `login_with_session` 恢复 |
+| `parallel()` | false | 为真进并行车道（独立 `Semaphore(4)`，不保证回包顺序）；见「两条车道」 |
 | 长任务 | — | 统一走 `StartTask(TaskRequest)`：入队即返回，进度走事件 |
 
-超时预算：默认 30s、网络（短信/登录）60s、单张 blob 120s（磁盘解密+解码）、长任务不设。
+超时预算：默认 30s、网络（短信/登录）60s、单张 blob 15s（磁盘解密+解码）、长任务不设。
 **超时必须留在 actor 里**：GPUI 前台执行器没有 tokio reactor，在调用侧用 `tokio::time` 会 panic。
+blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程——它约束的是 UI，不是资源。
+
+## 两条车道
+
+- **串行车道（默认）**：actor 逐条执行；`QueryPosts` 留在这里（读 `posts` 表，与
+  `DeletePost` / `ClearFailedMedia` 的写共享状态，「删完立刻刷新」依赖全序），`GetVideoPath` 也留这里。
+- **并行车道（显式 `parallel()`，目前只有 `GetPictureBlob`）**：主循环 `tokio::spawn` 到子任务后
+  立即继续消费队列；子任务自己等会话门、自己获取 `Semaphore(4)` permit（**必须在子任务内**获取，
+  在主循环里 `acquire` 等于把阻塞搬回串行点）、自己 `reply.send`。因此**不保证回包顺序**，
+  只允许单请求自包含、不依赖 read-your-writes 的操作进入。判据不是读/写，是「是否与短写操作
+  共享可变状态 + 是否需要 read-your-writes」。
 
 ## 运行时边界
 
 - 命令通道**有界**（`CMD_QUEUE = 256`）：actor 忙时调用方背压等待，而不是无限堆积。
-- actor 串行执行；`catch_unwind` 包住单次操作，panic 只失败这一个请求并把状态翻成
+- 串行车道 `catch_unwind` 包住单次操作：panic 只失败这一个请求并把状态翻成
   `BackendStatus::Crashed`（状态栏显示"后端异常（需重启）"），actor 继续活着。
+- 并行车道 panic 映射为 `BackendError::Panicked`，**不翻全局状态**（`Crashed` 收窄为串行车道专用）。
+  这条没有可测外壳兜底（`actor_loop` 要真 `Core`），只靠 `supervise` 的变体映射测试 + 注释不变式。
 - 事件通道**无界**是有意的：生产者是 `Core` 的回调（下载线程/任务线程），不能阻塞；
   丢事件会让进度条停在半路。
 - 事件泵在 `ui_bridge.rs`（前台、拿得到 `Window`）。`backend/` 里不许出现 `Window`/`Notification`。
+- 观测（debug 级，供决定是否把 `QueryPosts` 也搬出去）：actor 每 64 条串行操作或退出时输出
+  一次排队时长分布（`<10ms` / `<100ms` / `<1s` / `>=1s`），并在每次 `QueryPosts` 时输出上一页
+  发出的 blob 请求数。
 
 ## 错误与文案
 
-`BackendError` 只有 5 个变体：`Stopped` / `Timeout` / `Crashed` / `Backend(weiback::Error)` / `Protocol`。
-`Display` 直接给用户看，所以措辞要能自查原因（带上操作名、提示重启）。
+`BackendError` 有 6 个变体：`Stopped` / `Timeout` / `Crashed` / `Panicked` / `Backend(weiback::Error)` / `Protocol`。
+`Crashed` = 串行车道 panic（`Core` 状态可能不一致，提示重启）；`Panicked` = 并行车道 panic
+（已隔离，后端仍可用，文案不含"重启"）。`Display` 直接给用户看，所以措辞要能自查原因（带上操作名）。
 配置不再经后端 op 落盘；设置页直接展示 `config::update` 的报错。
 
 `ui_bridge::error_label` 把 `TaskErrorType`（`DownloadMedia` / `Favorite` / `Post` / `Other`）
@@ -83,5 +101,7 @@ actor 不接触任何配置。
 
 ## 测试
 
-`actor::supervise` 的三个分支（成功透传 / panic / 超时）用假 future 覆盖，不需要真 `Core`。
+`actor::supervise` 的成功透传 / panic 按车道映射（`Shared → Crashed`、`Isolated → Panicked`）/
+超时用假 future 覆盖，不需要真 `Core`；`actor::SerialWaitStats` 有分桶单测。
+`actor_loop` 本身没有可测外壳（要真 `Core`），「并行车道 panic 不翻全局状态」属于注释声明的不变式。
 新 op 里的纯逻辑（参数拼装、错误映射）抽成函数再测。
