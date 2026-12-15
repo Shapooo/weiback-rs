@@ -8,8 +8,8 @@
 //!   tmp + rename 原子写入，避免读到半文件）。同 id 已有任一后缀文件即跳过，
 //!   跨重启也保持“先到先得”，与内存语义对齐。
 //! - 配额：写入后做节流修剪（60 秒至多一次），按 mtime 从旧到新删到预算内。
-//! - 开关 / 目录 / 上限来自 `crate::prefs`（随 `SaveConfig` 一起落盘）；
-//!   运行时快照就在 `prefs` 的静态里——`spawn_blocking` 上下文拿不到 `cx`。
+//! - 开关 / 上限来自 `config::store` 的唯一 `AppConfig` 副本（`[ui]` 节）；
+//!   目录固定由 `prefs::default_thumb_dir()` 派生，不再有独立配置项或静态快照。
 //! - 并发约束：调用方跑在 GPUI 前台执行器上（无 Tokio reactor），所有
 //!   `tokio::fs` 必须发生在 `crate::runtime::handle` 常驻 runtime 内——对外入口
 //!   （`read`/`stats`/`clear`）内部自行 `spawn` 转一手，调用方只管 await。
@@ -24,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::ImageFormat;
 use tracing::{debug, info, warn};
 
+use crate::config::store;
 use crate::prefs;
 use crate::runtime::handle;
 
@@ -58,10 +59,14 @@ const READ_EXTS: [&str; 10] = [
 /// 调用方跑在 GPUI 前台执行器上（没有 Tokio reactor 上下文），文件 IO
 /// 必须经由常驻 runtime 转一手；`JoinHandle` 的 await 本身不依赖上下文。
 pub async fn read(id: &str) -> Option<Vec<u8>> {
-    if !prefs::thumb().enabled {
+    let ui = store::get().snapshot().ui;
+    if !ui.thumb_cache_enabled {
         return None;
     }
-    let dir = prefs::thumb().dir;
+    read_from(prefs::default_thumb_dir(), id).await
+}
+
+async fn read_from(dir: PathBuf, id: &str) -> Option<Vec<u8>> {
     let stem = stem(id);
     handle()
         .spawn(async move {
@@ -91,12 +96,12 @@ pub fn spawn_write(id: String, bytes: Vec<u8>, format: ImageFormat) {
     if bytes.is_empty() {
         return;
     }
-    let current = prefs::thumb();
-    if !current.enabled {
+    let ui = store::get().snapshot().ui;
+    if !ui.thumb_cache_enabled {
         return;
     }
-    let dir = current.dir.clone();
-    let max_bytes = current.max_mb.saturating_mul(1024 * 1024);
+    let dir = prefs::default_thumb_dir();
+    let max_bytes = ui.thumb_cache_max_mb.saturating_mul(1024 * 1024);
     handle().spawn(async move {
         if let Err(e) = write_atomic(&dir, &stem(&id), format.extension(), &bytes).await {
             warn!("thumb cache write failed for {id}: {e}");
@@ -225,8 +230,11 @@ pub struct ThumbStats {
 }
 
 pub async fn stats() -> ThumbStats {
+    stats_from(prefs::default_thumb_dir()).await
+}
+
+async fn stats_from(dir: PathBuf) -> ThumbStats {
     // 见 `read`：调用方可能在 GPUI 执行器上，经 runtime 转一手。
-    let dir = prefs::thumb().dir;
     handle()
         .spawn(async move { scan(&dir).await })
         .await
@@ -254,8 +262,11 @@ pub fn format_bytes(bytes: u64) -> String {
 
 /// 清空整个缩略图目录（只删派生缓存，原图不受影响），返回清理前的统计。
 pub async fn clear() -> io::Result<ThumbStats> {
+    clear_from(prefs::default_thumb_dir()).await
+}
+
+async fn clear_from(dir: PathBuf) -> io::Result<ThumbStats> {
     // 见 `read`：调用方可能在 GPUI 执行器上，经 runtime 转一手。
-    let dir = prefs::thumb().dir;
     handle()
         .spawn(async move {
             let before = scan(&dir)
@@ -286,11 +297,11 @@ pub async fn clear() -> io::Result<ThumbStats> {
 mod tests {
     use super::*;
 
-    /// 单测全收拢在一个用例里：静态快照是进程全局的，并行跑多个会互踩。
     /// 用普通 `#[test]` + `block_on` 跑——调用线程上没有 Tokio reactor，
     /// 与 GPUI 前台执行器（main 线程）一致；这同时是 crash 回归测试：
     /// 所有 `tokio::fs` 必须发生在常驻 runtime 内，直接跑在调用上下文
     /// 会以 no reactor panic（曾导致启动即崩）。
+    /// 内部函数直接传临时目录，不依赖全局 `config::store` 与真实缓存目录。
     #[test]
     fn thumb_disk_roundtrip() {
         assert_eq!(stem("abc123-_x"), "abc123-_x");
@@ -302,16 +313,12 @@ mod tests {
             std::process::id(),
             now_secs()
         ));
-        prefs::apply_settings(crate::prefs::ThumbCacheSettings {
-            enabled: true,
-            dir: dir.clone(),
-            max_mb: 512,
-        });
+        let _ = std::fs::remove_dir_all(&dir);
 
         futures::executor::block_on(async {
             // 未命中读空（此调用在旧代码里直接 panic）。
-            assert!(read("no-such-id").await.is_none());
-            assert_eq!(stats().await.files, 0);
+            assert!(read_from(dir.clone(), "no-such-id").await.is_none());
+            assert_eq!(stats_from(dir.clone()).await.files, 0);
 
             // 写入 → 命中（`write_atomic` 本体只在 runtime 内调，
             // 这里用同款 spawn 包一层，避免测试线程自带 reactor）。
@@ -323,7 +330,7 @@ mod tests {
                 .await
                 .expect("spawn");
             written.expect("write");
-            assert_eq!(read("pic1").await.unwrap(), b"fake-jpeg");
+            assert_eq!(read_from(dir.clone(), "pic1").await.unwrap(), b"fake-jpeg");
 
             // 同 id 已有产物，后写跳过（先到先得，跨重启一致）。
             handle()
@@ -334,16 +341,16 @@ mod tests {
                 .await
                 .expect("spawn")
                 .expect("write");
-            assert_eq!(read("pic1").await.unwrap(), b"fake-jpeg");
+            assert_eq!(read_from(dir.clone(), "pic1").await.unwrap(), b"fake-jpeg");
 
-            let stat = stats().await;
+            let stat = stats_from(dir.clone()).await;
             assert_eq!(stat.files, 1);
             assert_eq!(stat.bytes, b"fake-jpeg".len() as u64);
 
             // 清空返回清理前统计且目录变空。
-            let freed = clear().await.unwrap();
+            let freed = clear_from(dir.clone()).await.unwrap();
             assert_eq!(freed.files, 1);
-            assert_eq!(stats().await.files, 0);
+            assert_eq!(stats_from(dir.clone()).await.files, 0);
         });
 
         // format_bytes 分档（纯函数）。

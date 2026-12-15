@@ -37,6 +37,7 @@ chrono = { workspace = true }
 reqwest = { workspace = true }
 image = { workspace = true }
 anyhow = { workspace = true }
+arc-swap = "1"
 lru = "0.19"
 # 日期选择器（gpui-kit 0.13 起）返回 jiff 的 civil::Date，转换 Unix 时间戳需要直接命名。
 jiff = "1"

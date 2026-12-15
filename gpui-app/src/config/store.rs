@@ -1,73 +1,57 @@
 //! 大配置的运行时唯一副本与唯一写入口。
 //!
-//! 之前"保存设置"要经过三条命令、两轮读改写：
-//! `SetConfig` 改 Core 再写盘 → `SetThumbCache` 重新读盘、只改 `[ui]` 三项再写盘。
-//! 中间任何一步失败都会留下半套配置（core 已变、ui 没变，或磁盘与内存不一致）。
-//!
-//! 现在所有写都走 [`ConfigStore::update`]：
+//! `ArcSwap<AppConfig>` 负责无锁读与原子换入；写者用无数据 `Mutex<()>` 全程串行：
 //! 克隆内存副本 → 改 → **原子落盘**（tmp + rename）→ 成功才换入内存。
 //! 失败时磁盘与内存都保持旧值，不需要调用方回滚。
+//!
+//! 读路径不存在"锁失败 → 回落默认配置"：`ArcSwap::load` 无锁且不会中毒；
+//! 写锁没有数据不变量要保护，中毒时直接恢复内部 guard 继续保证互斥。
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
-use anyhow::anyhow;
+use arc_swap::ArcSwap;
 use tracing::debug;
 
-use super::AppConfig;
+use super::{AppConfig, write_atomic};
 
 pub struct ConfigStore {
     /// 落盘路径（启动时确定：优先沿用已存在的文件）。
     path: PathBuf,
-    /// 内存副本。读写都拿 `Arc`，读者之间不互相阻塞。
-    inner: RwLock<Arc<AppConfig>>,
+    /// 内存副本。读路径无锁，写者串行换入。
+    inner: ArcSwap<AppConfig>,
+    /// 写者互斥（无数据，只保证串行）。
+    write_lock: Mutex<()>,
 }
 
 impl ConfigStore {
     pub fn new(path: PathBuf, app: AppConfig) -> Self {
         Self {
             path,
-            inner: RwLock::new(Arc::new(app)),
+            inner: ArcSwap::from_pointee(app),
+            write_lock: Mutex::new(()),
         }
     }
 
-    /// 当前配置快照（读取不持锁，克隆 `Arc` 即可）。
-    pub fn snapshot(&self) -> Arc<AppConfig> {
-        self.inner
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_else(|_| Arc::new(AppConfig::default()))
+    /// 当前配置快照（同步返回克隆，供 UI 线程与异步任务直接使用）。
+    pub fn snapshot(&self) -> AppConfig {
+        (**self.inner.load()).clone()
     }
 
     /// 改一处配置：克隆 → 改 → 原子落盘 → 成功才换入。返回新快照。
-    pub fn update(&self, f: impl FnOnce(&mut AppConfig)) -> anyhow::Result<Arc<AppConfig>> {
-        let mut next = (*self.snapshot()).clone();
+    pub fn update(&self, f: impl FnOnce(&mut AppConfig)) -> anyhow::Result<AppConfig> {
+        let _guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut next = self.snapshot();
         f(&mut next);
         write_atomic(&self.path, &next)?;
-        let next = Arc::new(next);
-        let mut guard = self
-            .inner
-            .write()
-            .map_err(|_| anyhow!("config store lock poisoned"))?;
-        *guard = next.clone();
+        let next = std::sync::Arc::new(next);
+        self.inner.store(next.clone());
         debug!("config persisted: {:?}", self.path);
-        Ok(next)
+        Ok((*next).clone())
     }
-}
-
-/// 原子写入：先写临时文件再 rename，读者要么看到旧文件要么看到完整新文件。
-fn write_atomic(path: &Path, app: &AppConfig) -> anyhow::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, toml::to_string_pretty(app)?)?;
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    Ok(())
 }
 
 static STORE: OnceLock<ConfigStore> = OnceLock::new();
@@ -89,7 +73,9 @@ mod tests {
     use super::*;
 
     fn tmp_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("weiback-store-{}-{name}", std::process::id()))
+        let dir = std::env::temp_dir().join(format!("weiback-store-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
     }
 
     fn store(name: &str) -> (ConfigStore, PathBuf) {
@@ -102,26 +88,26 @@ mod tests {
     fn update_persists_and_swaps() {
         let (s, path) = store("persist");
         s.update(|app| {
-            app.core.posts_count = 42;
+            app.task.posts_count = 42;
             app.ui.dark_mode = true;
         })
         .expect("write");
 
-        assert_eq!(s.snapshot().core.posts_count, 42);
-        let on_disk: AppConfig = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(on_disk.core.posts_count, 42);
+        assert_eq!(s.snapshot().task.posts_count, 42);
+        let on_disk: AppConfig = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.task.posts_count, 42);
         assert!(on_disk.ui.dark_mode);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// 落盘失败（父路径是普通文件）时，内存必须保持旧值——这就是不要回滚的底气。
     #[test]
     fn failed_write_keeps_memory_unchanged() {
         let base = tmp_path("fail");
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(&base).unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
         let blocker = base.join("not-a-dir");
-        fs::write(&blocker, b"x").unwrap();
+        std::fs::write(&blocker, b"x").unwrap();
         // 父路径是文件，create_dir_all 必然失败。
         let path = blocker.join("config.toml");
         let s = ConfigStore::new(path, AppConfig::default());
@@ -129,18 +115,18 @@ mod tests {
         let err = s.update(|app| app.ui.dark_mode = true);
         assert!(err.is_err(), "写不进去就必须报错");
         assert!(!s.snapshot().ui.dark_mode, "失败不得污染内存");
-        let _ = fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// 两次更新是叠加的（都基于上一份快照），不会互相覆盖丢字段。
     #[test]
     fn updates_compose() {
         let (s, path) = store("compose");
-        s.update(|app| app.core.posts_count = 7).unwrap();
+        s.update(|app| app.task.posts_count = 7).unwrap();
         s.update(|app| app.ui.dark_mode = true).unwrap();
         let snap = s.snapshot();
-        assert_eq!(snap.core.posts_count, 7);
+        assert_eq!(snap.task.posts_count, 7);
         assert!(snap.ui.dark_mode);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

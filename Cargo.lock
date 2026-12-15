@@ -2450,6 +2450,7 @@ name = "gpui-app"
 version = "0.3.1"
 dependencies = [
  "anyhow",
+ "arc-swap",
  "async-trait",
  "chrono",
  "dirs 7.0.0",
