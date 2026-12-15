@@ -25,7 +25,8 @@
 的父目录为新根的原因。
 
 已有例外（不要再加）：`dev-mode` 下的 `dev_mode_out_dir`。缩略图缓存目录固定由
-`prefs::default_thumb_dir()` 派生（旧 `ui.thumb_cache_dir` 已删除，读到非默认旧值只 warn）。
+`prefs::default_thumb_dir()` 派生（旧 `ui.thumb_cache_dir` 已删除，读到非默认旧值只 warn；
+旧目录不搬不清）。
 
 ## 配置按生命周期拆分
 
@@ -42,10 +43,11 @@
 
 - `AppConfig { version, core, task, ui }`：进程内唯一副本，落盘对象仍是前端大配置。
   磁盘布局不变：`version` + 扁平 `[core]`（原有全部键名，含嵌套 `sdk_config`）+ `[ui]`，
-  **不新增 `[task]` 节**；拆分/合并只在 `gpui-app/src/config.rs` 的 serde 实现里。
+  `APP_CONFIG_VERSION` 仍为 1（持久化形状未变），**不新增 `[task]` 节**；
+  拆分/合并只在 `gpui-app/src/config.rs` 的 serde 实现里。
 - `config::store::ConfigStore`：`ArcSwap<AppConfig>` 无锁读 + `Mutex<()>` 串行写；
   `config::update` 在写锁内 clone → 原子落盘 → 成功才换入，失败磁盘与内存都保持旧值。
-  读路径没有“锁中毒回落默认”分支。
+  读路径没有“锁中毒回落默认”分支；写锁无数据不变量，中毒时恢复 guard 继续保证互斥。
 - 唯一落盘函数是 `config::write_atomic`（tmp + rename）：首次创建、旧格式迁移、运行时保存都走它。
 - 旧格式（扁平，或 `db_path`/`picture_path`/`session_path` 分散）在加载时收敛成 `data_dir`；
   旧 `video_path` **不读**，由 `data_dir` 重新派生；旧会话文件复制到新位置。
@@ -53,6 +55,9 @@
 - 损坏/未来版本保护：解析失败或 `version > APP_CONFIG_VERSION` 时先把原文件复制为
   `config.toml.bak-<timestamp>`（不覆盖已有备份）并 warn，再继续；未知未来字段仍被忽略，
   不引入 `deny_unknown_fields`。
+- 兼容性回归 fixture 在 `gpui-app/src/config.rs` 的测试里（旧扁平+分散路径、完整 v1、缺 `[ui]`、
+  旧 `thumb_cache_dir`/`download_pictures`、未知未来字段、`version = 99`、损坏文件）；
+  改加载/迁移/序列化逻辑时一并更新。
 
 ## SQLite
 

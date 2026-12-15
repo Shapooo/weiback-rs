@@ -28,6 +28,8 @@
 `Storage` 收 `&StoragePaths { pictures, videos }`，**不再收 `TaskContext`**——
 存储层不需要知道"任务"这个概念。`TaskContext::storage_paths()` 返回 `&StoragePaths`（引用共享，
 不再每次派生）。
+`storage::internal` 与 `storage::picture_storage` 是 `pub(crate)`（删 `tools`/`internals` 后
+关闭残留后门），不要重新 `pub` 出去；内部实现只经 `Storage` 使用。
 `Storage` 方法多但都是 SQL / 文件访问，不建议再拆 trait。
 
 ## 下载

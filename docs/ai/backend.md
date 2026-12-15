@@ -37,7 +37,8 @@ impl BackendOp for QueryPosts {
 | `parallel()` | false | 为真进并行车道（独立 `Semaphore(4)`，不保证回包顺序）；见「两条车道」 |
 | 长任务 | — | 统一走 `StartTask(TaskRequest)`：入队即返回，进度走事件 |
 
-超时预算：默认 30s、网络（短信/登录）60s、单张 blob 15s（磁盘解密+解码）、长任务不设。
+超时预算：默认 30s、网络（短信/登录）60s、单张 blob 15s（磁盘解密+解码；并行车道下 4 张同时
+卡住会让整屏图停两分钟，所以从 120s 收到 15s）、长任务不设。
 **超时必须留在 actor 里**：GPUI 前台执行器没有 tokio reactor，在调用侧用 `tokio::time` 会 panic。
 blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程——它约束的是 UI，不是资源。
 
@@ -50,6 +51,11 @@ blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程—
   在主循环里 `acquire` 等于把阻塞搬回串行点）、自己 `reply.send`。因此**不保证回包顺序**，
   只允许单请求自包含、不依赖 read-your-writes 的操作进入。判据不是读/写，是「是否与短写操作
   共享可变状态 + 是否需要 read-your-writes」。
+- **车道开在 actor 内部**：`BackendClient` 仍只持命令发送端，`call(op)` 签名与 `Arc<Core>`
+  不出 `backend/` 的边界不变。
+- **不做 `GetPictureBlobs(Vec<String>)` 批量 op**：只降往返、不解决队头阻塞，把 N 张压成
+  一个更长的单条 actor 时间片，对写命令更糟；只有车道已分开且 `image_loader` 的 per-id
+  去重模型愿意改时才重提。
 
 ## 运行时边界
 
@@ -69,7 +75,8 @@ blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程—
 
 `BackendError` 有 6 个变体：`Stopped` / `Timeout` / `Crashed` / `Panicked` / `Backend(weiback::Error)` / `Protocol`。
 `Crashed` = 串行车道 panic（`Core` 状态可能不一致，提示重启）；`Panicked` = 并行车道 panic
-（已隔离，后端仍可用，文案不含"重启"）。`Display` 直接给用户看，所以措辞要能自查原因（带上操作名）。
+（已隔离，后端仍可用，文案不含"重启"）。`Crashed` 与 `BackendStatus::Crashed` 单义对应，
+`actor_loop` 不需要按车道判断是否翻全局状态。`Display` 直接给用户看，所以措辞要能自查原因（带上操作名）。
 配置不再经后端 op 落盘；设置页直接展示 `config::update` 的报错。
 
 `ui_bridge::error_label` 把 `TaskErrorType`（`DownloadMedia` / `Favorite` / `Post` / `Other`）

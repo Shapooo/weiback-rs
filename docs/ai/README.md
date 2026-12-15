@@ -36,7 +36,7 @@
 
 | 文件 | 一句话 |
 |---|---|
-| `backend.md` | 后端桥接：命令对象、超时、会话门、事件、配置写盘 |
+| `backend.md` | 后端桥接：命令对象、超时、车道、事件、配置不经 actor |
 | `ui.md` | 前端结构：页面/组件边界、图片管线、刷新时机 |
 | `gpui.md` | GPUI（gpui-pre / gpui-kit）里容易踩的框架事实 |
 | `player.md` | livephoto 播放内核与灯箱接线 |

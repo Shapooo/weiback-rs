@@ -34,6 +34,10 @@ backend/              传输层（见 backend.md）
 
 规则：`ops.rs` / `render.rs` **不写** `mod.rs` 的字段，只调方法。否则又变成隐式约定。
 
+设置页同步读 `config::snapshot()`，表单只保留一份 `AppConfig` 基线（不再另存缩略图快照）；
+保存经 `SettingsPatch` → `config::update` 只应用表单管理的字段，`data_dir` / `db_name` /
+`sdk_config` 标“重启后生效”。
+
 ## 状态与刷新
 
 - 每页一个 `Entity`；`TaskMonitor` 由 `app.rs` 注入（全局任务/下载状态、`is_busy`、`has_pending`）。
