@@ -436,7 +436,8 @@ mod local_tests {
 
         let dummy_context = Arc::new(TaskContext {
             task_id: Some(1),
-            config: Default::default(),
+            paths: Arc::new(crate::config::CorePaths::default()),
+            settings: Default::default(),
             task_manager: Arc::new(TaskManager::new()),
         });
         handle
@@ -474,7 +475,8 @@ mod local_tests {
         let task_manager = Arc::new(TaskManager::new());
         let dummy_context = Arc::new(TaskContext {
             task_id: Some(1),
-            config: Default::default(),
+            paths: Arc::new(crate::config::CorePaths::default()),
+            settings: Default::default(),
             task_manager: task_manager.clone(),
         });
         handle
@@ -528,7 +530,8 @@ mod local_tests {
         let task_manager = Arc::new(TaskManager::new());
         let dummy_context = Arc::new(TaskContext {
             task_id: Some(1),
-            config: Default::default(),
+            paths: Arc::new(crate::config::CorePaths::default()),
+            settings: Default::default(),
             task_manager: task_manager.clone(),
         });
         handle

@@ -112,7 +112,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         for info in infos {
             if let Some(blob) = self
                 .storage
-                .get_picture_blob(&ctx.storage_paths(), info.meta.url())
+                .get_picture_blob(ctx.storage_paths(), info.meta.url())
                 .await?
             {
                 return Ok(Some(blob));
@@ -128,9 +128,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         url: &str,
     ) -> Result<Option<PathBuf>> {
         let url = parse_video_url(url)?;
-        self.storage
-            .get_video_path(&ctx.storage_paths(), &url)
-            .await
+        self.storage.get_video_path(ctx.storage_paths(), &url).await
     }
 
     /// Persists user information to the database and downloads their high-definition avatar.
@@ -146,7 +144,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         if self
             .storage
-            .picture_saved(&ctx.storage_paths(), &avatar_url)
+            .picture_saved(ctx.storage_paths(), &avatar_url)
             .await?
         {
             return Ok(());
@@ -164,7 +162,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                         meta: pic_meta,
                         blob,
                     };
-                    storage.save_picture(&ctx.storage_paths(), &pic).await?;
+                    storage.save_picture(ctx.storage_paths(), &pic).await?;
                     Ok(())
                 })
             },
@@ -196,7 +194,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         F: Fn(u32) -> Fut,
         Fut: Future<Output = Result<usize>>,
     {
-        let task_interval = ctx.config.backup_task_interval;
+        let task_interval = ctx.settings.backup_task_interval;
 
         let mut total_downloaded: usize = 0;
         let start = 1;
@@ -278,7 +276,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         page: u32,
         container_type: ContainerType,
     ) -> Result<usize> {
-        let count = ctx.config.posts_count;
+        let count = ctx.settings.posts_count;
         let posts = self
             .api_client
             .profile_statuses(uid, page, container_type, count)
@@ -313,7 +311,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             "Backing up favorites page {page}, task {}",
             ctx.task_id.unwrap()
         );
-        let count = ctx.config.posts_count;
+        let count = ctx.settings.posts_count;
         let posts = self.api_client.favorites(page, count).await?;
         let result = posts.len();
         let ids = posts.iter().map(|post| post.id).collect::<Vec<_>>();
@@ -332,7 +330,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
     /// * `ctx` - The task context.
     #[tracing::instrument(skip(self, ctx), fields(task_id = ctx.task_id), level = "info")]
     pub(super) async fn unfavorite_posts(&self, ctx: Arc<TaskContext>) -> Result<()> {
-        let task_interval = ctx.config.other_task_interval;
+        let task_interval = ctx.settings.other_task_interval;
         let ids = self.storage.get_posts_id_to_unfavorite().await?;
         let len = ids.len();
         info!("Found {len} posts to unfavorite");
@@ -376,7 +374,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         ctx: Arc<TaskContext>,
         options: ExportJobOptions,
     ) -> Result<()> {
-        let posts_per_page = ctx.config.posts_per_html;
+        let posts_per_page = ctx.settings.posts_per_html;
         let mut query = options.query.clone();
         query.posts_per_page = posts_per_page;
 
@@ -455,7 +453,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         options: DeletePostOptions,
     ) -> Result<()> {
         self.storage
-            .delete_post(&ctx.storage_paths(), options.id, options.deep)
+            .delete_post(ctx.storage_paths(), options.id, options.deep)
             .await
     }
 
@@ -475,7 +473,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         info!("Found {} posts to re-backup", total);
         ctx.task_manager.update_progress(0, total as u64)?;
 
-        let task_interval = ctx.config.backup_task_interval;
+        let task_interval = ctx.settings.backup_task_interval;
         let mut processed: u64 = 0;
         for (i, id) in ids.into_iter().enumerate() {
             let post_result = self.api_client.statuses_show(id).await;
@@ -552,7 +550,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             for pic in pictures.into_iter().skip(1) {
                 if let Err(e) = self
                     .storage
-                    .delete_picture(&ctx.storage_paths(), pic.meta.url())
+                    .delete_picture(ctx.storage_paths(), pic.meta.url())
                     .await
                 {
                     ctx.task_manager.report_task_error(TaskError {
@@ -605,7 +603,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                         info!("Deleting invalid avatar: {} for user {}", pic_id, user_id);
                         if let Err(e) = self
                             .storage
-                            .delete_picture(&ctx.storage_paths(), info.meta.url())
+                            .delete_picture(ctx.storage_paths(), info.meta.url())
                             .await
                         {
                             ctx.task_manager.report_task_error(TaskError {
@@ -654,7 +652,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         for id in ids {
             if let Err(e) = self
                 .storage
-                .delete_post(&ctx.storage_paths(), id, true)
+                .delete_post(ctx.storage_paths(), id, true)
                 .await
             {
                 ctx.task_manager.report_task_error(TaskError {
@@ -698,7 +696,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         info!("Scanning {total} posts for missing images");
         ctx.task_manager.update_progress(0, total as u64)?;
 
-        let task_interval = ctx.config.backup_task_interval;
+        let task_interval = ctx.settings.backup_task_interval;
         let mut processed: u64 = 0;
         for (i, id) in ids.into_iter().enumerate() {
             let post_opt = self.storage.get_post(id).await?;
@@ -765,9 +763,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
     /// Reads the persisted failed-media list (newest first).
     pub async fn list_failed_media(&self, ctx: &TaskContext) -> Result<Vec<FailedMediaEntry>> {
-        FailedMediaStore::new(ctx.config.failed_media_path())
-            .list()
-            .await
+        FailedMediaStore::new(&ctx.paths.failed_media).list().await
     }
 
     /// Removes entries from the failed-media list.
@@ -778,7 +774,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         ctx: &TaskContext,
         urls: Option<Vec<String>>,
     ) -> Result<usize> {
-        let store = FailedMediaStore::new(ctx.config.failed_media_path());
+        let store = FailedMediaStore::new(&ctx.paths.failed_media);
         match urls {
             Some(urls) => store.remove_many(&urls).await,
             None => store.clear().await,
@@ -798,7 +794,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         ctx: Arc<TaskContext>,
         options: RetryFailedMediaOptions,
     ) -> Result<()> {
-        let store = FailedMediaStore::new(ctx.config.failed_media_path());
+        let store = FailedMediaStore::new(&ctx.paths.failed_media);
         let all = store.list().await?;
         let entries: Vec<FailedMediaEntry> = match options.urls {
             Some(urls) if !urls.is_empty() => all
@@ -865,12 +861,12 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
         let already_saved = match &spec {
             MediaSpec::Picture(meta) => {
                 self.storage
-                    .picture_saved(&ctx.storage_paths(), meta.url())
+                    .picture_saved(ctx.storage_paths(), meta.url())
                     .await
             }
             MediaSpec::Video(meta) => {
                 self.storage
-                    .video_saved(&ctx.storage_paths(), meta.url())
+                    .video_saved(ctx.storage_paths(), meta.url())
                     .await
             }
         };
@@ -889,12 +885,12 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
                     match save_spec {
                         MediaSpec::Picture(meta) => {
                             storage
-                                .save_picture(&ctx.storage_paths(), &Picture { meta, blob })
+                                .save_picture(ctx.storage_paths(), &Picture { meta, blob })
                                 .await
                         }
                         MediaSpec::Video(meta) => {
                             storage
-                                .save_video(&ctx.storage_paths(), &Video { meta, blob })
+                                .save_video(ctx.storage_paths(), &Video { meta, blob })
                                 .await
                         }
                     }
@@ -981,7 +977,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
 
         let pic_info = pic_info_result?;
         let url = pic_info.meta.url();
-        let picture_path = ctx.config.picture_path();
+        let picture_path = ctx.paths.storage.pictures.clone();
         let file_path = picture_path.join(&pic_info.path);
 
         // Check if file exists
@@ -1008,7 +1004,7 @@ impl<A: ApiClient, S: Storage, E: Exporter, D: MediaDownloader> TaskHandler<A, S
             info!("Image is {}: {}", reason, file_path.display());
 
             self.storage
-                .delete_picture_by_url(&ctx.storage_paths(), url)
+                .delete_picture_by_url(ctx.storage_paths(), url)
                 .await?;
 
             return Ok(true);
@@ -1056,7 +1052,8 @@ mod local_tests {
 
         Arc::new(TaskContext {
             task_id: Some(0),
-            config: Default::default(),
+            paths: Arc::new(crate::config::CorePaths::default()),
+            settings: Default::default(),
             task_manager,
         })
     }

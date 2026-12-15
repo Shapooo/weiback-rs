@@ -14,7 +14,7 @@ use crate::error::{Error, Result};
 /// Creates a database connection pool for the given database file path.
 ///
 /// This function initializes the database file if it doesn't exist and runs all pending migrations.
-/// The caller (e.g. `CoreBuilder`) resolves the path from the injected [`crate::config::Config`].
+/// The caller (e.g. `CoreBuilder`) resolves the path from the injected [`crate::config::CoreConfig`].
 pub async fn create_db_pool(db_path: &Path) -> Result<SqlitePool> {
     info!("Initializing database pool at path: {db_path:?}");
     create_db_pool_with_url(&db_path.to_string_lossy()).await

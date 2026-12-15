@@ -25,7 +25,6 @@ use sqlx::SqlitePool;
 use tracing::{debug, error, info, warn};
 use url::Url;
 
-use crate::config::Config;
 use crate::core::task::{PaginatedPosts, PostQuery};
 use crate::models::{Picture, PictureMeta, Post, User, Video};
 use crate::utils::pic_url_to_db_key;
@@ -49,24 +48,15 @@ pub struct PictureInfo {
 /// The file-system roots that media operations write to.
 ///
 /// The storage layer needs exactly two paths — where pictures and where videos
-/// live. It does not need the task system, the task id, or the whole [`Config`];
+/// live. It does not need the task system, the task id, or the whole configuration;
 /// those live in `task_handler`. Handing over a narrow `StoragePaths` keeps
 /// `storage` from depending on `core::task` at all.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StoragePaths {
     /// Root directory for picture files.
     pub pictures: PathBuf,
     /// Root directory for video files.
     pub videos: PathBuf,
-}
-
-impl From<&Config> for StoragePaths {
-    fn from(config: &Config) -> Self {
-        Self {
-            pictures: config.picture_path(),
-            videos: config.video_path(),
-        }
-    }
 }
 
 /// A trait defining the operations for storing and retrieving application data.
@@ -850,7 +840,7 @@ mod local_tests {
     use super::*;
     use crate::{
         api::{favorites::FavoritesSucc, profile_statuses::ProfileStatusesSucc},
-        config::Config,
+        config::{CoreConfig, CorePaths},
         models::{PictureDefinition, Post, VideoMeta},
     };
 
@@ -892,11 +882,11 @@ mod local_tests {
 
     fn setup_paths() -> (StoragePaths, TempDir) {
         let temp_dir = TempDir::new().unwrap();
-        let config = Config {
+        let config = CoreConfig {
             data_dir: temp_dir.path().to_path_buf(),
             ..Default::default()
         };
-        (StoragePaths::from(&config), temp_dir)
+        (CorePaths::from(&config).storage, temp_dir)
     }
 
     fn create_test_picture(post_id: i64, name: &str) -> Picture {

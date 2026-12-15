@@ -3,7 +3,7 @@
 //! This is deliberately **not** a database table. The SQLite database holds the
 //! user's backup archive; this list is transient operational state that can be
 //! deleted at any time without losing backed-up data. It therefore lives in the
-//! same directory as the database (see [`crate::config::Config::failed_media_path`])
+//! same directory as the database (see [`crate::config::CoreConfig::failed_media_path`])
 //! as a single human-readable JSON file.
 //!
 //! ## Lifecycle

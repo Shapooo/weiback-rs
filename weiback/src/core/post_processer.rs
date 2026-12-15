@@ -76,7 +76,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
             for info in infos {
                 if self
                     .storage
-                    .picture_saved(&ctx.storage_paths(), info.meta.url())
+                    .picture_saved(ctx.storage_paths(), info.meta.url())
                     .await?
                 {
                     found = true;
@@ -89,7 +89,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         }
 
         for url in livephoto_video_urls_of(post) {
-            if !self.storage.video_saved(&ctx.storage_paths(), &url).await? {
+            if !self.storage.video_saved(ctx.storage_paths(), &url).await? {
                 return Ok(true);
             }
         }
@@ -163,7 +163,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
     /// * `posts` - The list of posts to process.
     #[tracing::instrument(skip(self, ctx, posts), fields(task_id = ctx.task_id, batch_size = posts.len()))]
     pub async fn process(&self, ctx: Arc<TaskContext>, posts: Vec<Post>) -> Result<()> {
-        let pic_quality = ctx.config.picture_definition;
+        let pic_quality = ctx.settings.picture_definition;
         debug!("Picture definition set to: {pic_quality:?}");
 
         let emoji_map = self.emoji_map.get_or_try_init().await.ok();
@@ -224,7 +224,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         let url = pic_meta.url().to_owned();
         if self
             .storage
-            .picture_saved(&ctx.storage_paths(), &url)
+            .picture_saved(ctx.storage_paths(), &url)
             .await?
         {
             debug!("Picture {url} already exists in local storage, skipping download.");
@@ -243,7 +243,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
                         meta: pic_meta,
                         blob,
                     };
-                    storage.save_picture(&ctx.storage_paths(), &pic).await?;
+                    storage.save_picture(ctx.storage_paths(), &pic).await?;
                     Ok(())
                 })
             },
@@ -278,7 +278,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
         video_meta: VideoMeta,
     ) -> Result<()> {
         let url = video_meta.url().to_owned();
-        if self.storage.video_saved(&ctx.storage_paths(), &url).await? {
+        if self.storage.video_saved(ctx.storage_paths(), &url).await? {
             debug!("Video {url} already exists in local storage, skipping download.");
             return Ok(());
         }
@@ -294,7 +294,7 @@ impl<A: ApiClient, S: Storage, D: MediaDownloader> PostProcesser<A, S, D> {
                         meta: video_meta,
                         blob,
                     };
-                    storage.save_video(&ctx.storage_paths(), &video).await?;
+                    storage.save_video(ctx.storage_paths(), &video).await?;
                     Ok(())
                 })
             },

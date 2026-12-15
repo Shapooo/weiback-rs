@@ -13,26 +13,33 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DisplayFromStr, serde_as};
 
 use super::task_manager::{TaskManager, TaskType};
-use crate::{api::ContainerType, config::Config, models::Post, storage::StoragePaths};
+use crate::{
+    api::ContainerType,
+    config::{CorePaths, TaskSettings},
+    models::Post,
+    storage::StoragePaths,
+};
 
 /// Context shared across a single task's execution.
 #[derive(Debug)]
 pub struct TaskContext {
     /// The unique ID of the task, if it is a long-running task.
     pub task_id: Option<u64>,
-    /// A snapshot of the application configuration at task start.
-    pub config: Config,
+    /// Immutable paths shared with `Core` (no deep copy).
+    pub paths: Arc<CorePaths>,
+    /// Task strategy frozen at task start (Copy, no heap allocation).
+    pub settings: TaskSettings,
     /// Reference to the manager for progress and status reporting.
     pub task_manager: Arc<TaskManager>,
 }
 
 impl TaskContext {
-    /// The media roots derived from this task's config snapshot.
+    /// The media roots shared by every storage operation in this task.
     ///
     /// This is the only thing the storage layer needs from the task system:
-    /// one value, derived once, instead of the whole `TaskContext`.
-    pub fn storage_paths(&self) -> StoragePaths {
-        StoragePaths::from(&self.config)
+    /// one borrowed value instead of the whole `TaskContext`.
+    pub fn storage_paths(&self) -> &StoragePaths {
+        &self.paths.storage
     }
 }
 

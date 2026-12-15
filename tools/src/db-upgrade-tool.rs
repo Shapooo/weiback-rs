@@ -13,11 +13,11 @@ use upgrader::Upgrader;
 /// Minimal reader for the backend section of the config file.
 /// Mirrors `gpui-app/src/config.rs` without pulling GUI deps:
 /// new files nest backend settings under `[core]`, legacy files are flat.
-fn load_core_config() -> Result<weiback::config::Config> {
+fn load_core_config() -> Result<weiback::config::CoreConfig> {
     #[derive(Debug, Default, serde::Deserialize)]
     struct AppFile {
         #[serde(default)]
-        core: Option<weiback::config::Config>,
+        core: Option<weiback::config::CoreConfig>,
     }
     let exe_dir = std::env::current_exe()?
         .parent()
@@ -37,7 +37,7 @@ fn load_core_config() -> Result<weiback::config::Config> {
             continue;
         }
         let content = std::fs::read_to_string(&path)?;
-        let mut core: weiback::config::Config = match toml::from_str::<AppFile>(&content) {
+        let mut core: weiback::config::CoreConfig = match toml::from_str::<AppFile>(&content) {
             Ok(AppFile { core: Some(core) }) => core,
             // Legacy flat backend-only file.
             _ => toml::from_str(&content)?,

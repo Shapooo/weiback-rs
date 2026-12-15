@@ -18,7 +18,7 @@ pub mod task_manager;
 use bytes::Bytes;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, RwLock,
+    Arc,
     atomic::{AtomicU64, Ordering},
 };
 use tokio::spawn;
@@ -29,7 +29,7 @@ use weibosdk_rs::{ApiClient as SdkApiClient, api_client::LoginState, session::Se
 use crate::api::DefaultApiClient;
 #[cfg(feature = "dev-mode")]
 use crate::api::DevApiClient;
-use crate::config::Config;
+use crate::config::{CorePaths, TaskSettings};
 use crate::error::Result;
 use crate::exporter::ExporterImpl;
 use crate::media_downloader::MediaDownloaderHandle;
@@ -79,48 +79,32 @@ pub struct Core {
     task_handler: Arc<TH>,
     task_manager: Arc<TaskManager>,
     sdk_api_client: Arc<CurrentSdkApiClient>,
-    config: Arc<RwLock<Config>>,
+    paths: Arc<CorePaths>,
 }
 
 impl Core {
     /// Creates a new `Core` instance.
     ///
     /// This is an internal constructor used by `CoreBuilder`.
-    /// The backend [`Config`] is injected by the frontend; this crate
-    /// performs no config file I/O itself.
+    /// Core identity comes from the frontend once at startup; this crate
+    /// performs no config file I/O itself and holds no mutable config.
     pub(crate) fn new(
         task_handler: TH,
         sdk_api_client: Arc<CurrentSdkApiClient>,
-        config: Arc<RwLock<Config>>,
+        paths: Arc<CorePaths>,
     ) -> Result<Self> {
         Ok(Self {
             next_task_id: AtomicU64::new(1),
             task_handler: Arc::new(task_handler),
             task_manager: Arc::new(TaskManager::new()),
             sdk_api_client,
-            config,
+            paths,
         })
     }
 
-    /// Returns a snapshot of the current backend configuration.
-    pub fn config_snapshot(&self) -> Result<Config> {
-        Ok(self.config.read()?.clone())
-    }
-
-    /// Returns the currently configured session file path.
-    pub fn session_path(&self) -> Result<PathBuf> {
-        Ok(self.config.read()?.session_path())
-    }
-
-    /// Replaces the in-memory backend configuration.
-    ///
-    /// Takes effect for subsequently created tasks and logins. A change of
-    /// `data_dir` / `db_name` does not reopen the database; a change of the
-    /// derived session path applies to the next login/session restore.
-    /// Restart the app to fully apply path changes.
-    pub fn apply_config(&self, config: Config) -> Result<()> {
-        *self.config.write()? = config;
-        Ok(())
+    /// Returns the configured session file path.
+    pub fn session_path(&self) -> PathBuf {
+        self.paths.session.clone()
     }
 
     /// Retrieves the status of the currently active long-running task.
@@ -181,7 +165,7 @@ impl Core {
                     .await
                     .inspect_err(|e| error!("SDK login failed: {e}"))?;
                 info!("Login successful.");
-                let session_path = self.session_path()?;
+                let session_path = self.session_path();
                 let session = self.sdk_api_client.session().inspect_err(|e| {
                     error!("get session after login failed: {e}");
                 })?;
@@ -195,7 +179,7 @@ impl Core {
                 let user_id = user.id;
 
                 let th = self.task_handler.clone();
-                let ctx = self.create_short_task_context();
+                let ctx = self.create_path_only_context();
                 let user_clone = user.clone();
                 spawn(async move {
                     if let Err(e) = th.save_user_info(ctx, &user_clone).await {
@@ -244,7 +228,7 @@ impl Core {
     ///
     /// Useful for persisting login across application restarts.
     pub async fn login_with_session(&self) -> Result<()> {
-        let session_path = self.session_path()?;
+        let session_path = self.session_path();
         if let Ok(session) = Session::load(session_path.as_path()) {
             let api_client = self.sdk_api_client.clone();
             if let Err(e) = api_client.login_with_session(session).await {
@@ -269,7 +253,7 @@ impl Core {
 
     /// Queries local posts based on the provided search and filter criteria.
     pub async fn query_posts(&self, query: PostQuery) -> Result<PaginatedPostInfo> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         run_short_task!(
             self,
             "query_posts",
@@ -279,7 +263,7 @@ impl Core {
 
     /// Deletes a post from local storage.
     pub async fn delete_post(&self, options: DeletePostOptions) -> Result<()> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         run_short_task!(
             self,
             "delete_post",
@@ -288,8 +272,8 @@ impl Core {
     }
 
     /// Re-fetches a single post from the Weibo API and updates local storage.
-    pub async fn rebackup_post(&self, id: i64) -> Result<()> {
-        let ctx = self.create_short_task_context();
+    pub async fn rebackup_post(&self, id: i64, settings: TaskSettings) -> Result<()> {
+        let ctx = self.create_short_task_context(settings);
         run_short_task!(
             self,
             "rebackup_post",
@@ -299,7 +283,7 @@ impl Core {
 
     /// Retrieves the raw image data (blob) for a given picture ID.
     pub async fn get_picture_blob(&self, id: &str) -> Result<Option<Bytes>> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         run_short_task!(
             self,
             "get_picture_blob",
@@ -309,7 +293,7 @@ impl Core {
 
     /// Retrieves the local file path of a given video URL (if it is archived).
     pub async fn get_video_path(&self, url: &str) -> Result<Option<PathBuf>> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         run_short_task!(
             self,
             "get_video_path",
@@ -327,8 +311,8 @@ impl Core {
     /// per-variant description (task type, title, initial total) lives in
     /// [`TaskRequest::task_meta`]; adding a task type no longer means adding a
     /// method here.
-    pub async fn start_task(&self, request: TaskRequest) -> Result<()> {
-        let ctx = self.create_long_task_context();
+    pub async fn start_task(&self, request: TaskRequest, settings: TaskSettings) -> Result<()> {
+        let ctx = self.create_long_task_context(settings);
         let id = ctx.task_id.unwrap();
         let (task_type, title, total) = request.task_meta();
         self.task_manager
@@ -339,7 +323,7 @@ impl Core {
 
     /// Reads the persisted failed-media list (newest first).
     pub async fn list_failed_media(&self) -> Result<Vec<crate::media_failure::FailedMediaEntry>> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         self.task_handler.list_failed_media(&ctx).await
     }
 
@@ -347,33 +331,38 @@ impl Core {
     ///
     /// `urls = None` clears the whole list; `Some` removes just those keys.
     pub async fn clear_failed_media(&self, urls: Option<Vec<String>>) -> Result<usize> {
-        let ctx = self.create_short_task_context();
+        let ctx = self.create_path_only_context();
         self.task_handler.clear_failed_media(&ctx, urls).await
     }
 
     // ========================= context creators =========================
 
     /// Creates a task context for long-running tasks, including a unique task ID.
-    fn create_long_task_context(&self) -> Arc<TaskContext> {
+    fn create_long_task_context(&self, settings: TaskSettings) -> Arc<TaskContext> {
         let id = self.next_task_id.fetch_add(1, Ordering::Relaxed);
-        // Config lock failure here would be a programming error; fall back to
-        // defaults rather than panicking the task submission path.
-        let config = self.config_snapshot().unwrap_or_default();
         Arc::new(TaskContext {
             task_id: Some(id),
-            config,
+            paths: self.paths.clone(),
+            settings,
             task_manager: self.task_manager.clone(),
         })
     }
 
     /// Creates a task context for short-lived operations that do not require progress tracking.
-    fn create_short_task_context(&self) -> Arc<TaskContext> {
-        let config = self.config_snapshot().unwrap_or_default();
+    fn create_short_task_context(&self, settings: TaskSettings) -> Arc<TaskContext> {
         Arc::new(TaskContext {
             task_id: None,
-            config,
+            paths: self.paths.clone(),
+            settings,
             task_manager: self.task_manager.clone(),
         })
+    }
+
+    /// Short-lived operations that only touch paths (queries, deletes, media
+    /// reads, failed-media list, login) do not read task strategy; use default
+    /// settings as a placeholder.
+    fn create_path_only_context(&self) -> Arc<TaskContext> {
+        self.create_short_task_context(TaskSettings::default())
     }
 }
 

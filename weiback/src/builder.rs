@@ -12,7 +12,7 @@ use tracing::{debug, info};
 use weibosdk_rs::{ApiClient as SdkApiClient, Client as HttpClient};
 
 use crate::{
-    config::Config,
+    config::{CoreConfig, CorePaths},
     core::{Core, task_handler::TaskHandler},
     error::Result,
     exporter::ExporterImpl,
@@ -33,22 +33,22 @@ const DOWNLOADER_BUFFER_SIZE: usize = 100;
 ///
 /// `CoreBuilder` follows the builder pattern to encapsulate the logic required to
 /// properly initialize all dependencies and sub-systems before the application starts.
-/// The backend [`Config`] is supplied by the frontend at construction time;
+/// The startup [`CoreConfig`] is supplied by the frontend at construction time;
 /// this crate performs no config file I/O itself.
 pub struct CoreBuilder {
-    config: Config,
+    config: CoreConfig,
 }
 
 impl CoreBuilder {
-    /// Creates a new instance of `CoreBuilder` with the given backend configuration.
-    pub fn new(config: Config) -> Self {
+    /// Creates a new instance of `CoreBuilder` with the given startup configuration.
+    pub fn new(config: CoreConfig) -> Self {
         Self { config }
     }
 
     /// Builds and returns an initialized [`Core`] instance wrapped in an [`Arc`].
     ///
     /// This method performs the following steps:
-    /// 1. Uses the injected [`Config`].
+    /// 1. Uses the injected [`CoreConfig`].
     /// 2. Initializes the database pool and [`StorageImpl`].
     /// 3. Sets up the [`ExporterImpl`].
     /// 4. Configures the [`HttpClient`] and returns the downloader worker (caller must spawn it).
@@ -63,26 +63,24 @@ impl CoreBuilder {
     /// Returns a [`Result`] if any component fails to initialize (e.g., database connection error).
     pub fn build(self) -> Result<(Arc<Core>, DownloaderWorker)> {
         info!("CoreBuilder: Building Core service...");
-        let config = Arc::new(std::sync::RwLock::new(self.config));
-        // Snapshot what setup needs, then release the guard so `config`
-        // can be moved into `Core` below.
-        let snapshot: Config = config.read()?.clone();
+        let config = self.config;
 
         // 数据目录是所有路径的根（db / 媒体 / 会话 / 失败清单），先确保它存在：
         // 会话与失败清单都直接写在这里，缺目录会静默保存失败。
-        snapshot.ensure_data_dir()?;
-        info!("Data directory: {:?}", snapshot.data_dir);
+        config.ensure_data_dir()?;
+        info!("Data directory: {:?}", config.data_dir);
+        let paths = Arc::new(CorePaths::from(&config));
 
         // Get current handle or create a temporary runtime for DB initialization
         let db_pool = if let Ok(handle) = tokio::runtime::Handle::try_current() {
             debug!("Using existing tokio handle for DB initialization");
             // We are already in an async context.
             // Use block_in_place to allow blocking the current thread for the async DB setup.
-            let db_path = snapshot.db_path();
+            let db_path = config.db_path();
             tokio::task::block_in_place(|| handle.block_on(database::create_db_pool(&db_path)))?
         } else {
             debug!("No existing tokio handle, creating temporary runtime for DB initialization");
-            let db_path = snapshot.db_path();
+            let db_path = config.db_path();
             let rt = Runtime::new()?;
             rt.block_on(database::create_db_pool(&db_path))?
         };
@@ -97,7 +95,7 @@ impl CoreBuilder {
 
         // 失败清单与数据目录同处一个文件，由 worker 在下载结果收口时维护。
         let recorder: Arc<dyn MediaFailureRecorder> =
-            Arc::new(FileFailureRecorder::new(snapshot.failed_media_path()));
+            Arc::new(FileFailureRecorder::new(paths.failed_media.clone()));
         let (handle, worker) = create_downloader(
             DOWNLOADER_BUFFER_SIZE,
             http_client.main_client().clone(),
@@ -107,14 +105,14 @@ impl CoreBuilder {
 
         #[cfg(feature = "dev-mode")]
         let (sdk_api_client, api_client) = {
-            let dev_client = DevClient::new(http_client, snapshot.dev_mode_out_dir.clone());
-            let sdk_api_client = SdkApiClient::new(dev_client, snapshot.sdk_config);
+            let dev_client = DevClient::new(http_client, config.dev_mode_out_dir.clone());
+            let sdk_api_client = SdkApiClient::new(dev_client, config.sdk_config);
             let api_client = DevApiClient::new(sdk_api_client.clone());
             (Arc::new(sdk_api_client), api_client)
         };
         #[cfg(not(feature = "dev-mode"))]
         let (sdk_api_client, api_client) = {
-            let sdk_api_client = SdkApiClient::new(http_client, snapshot.sdk_config);
+            let sdk_api_client = SdkApiClient::new(http_client, config.sdk_config);
             let api_client = DefaultApiClient::new(sdk_api_client.clone());
             (Arc::new(sdk_api_client), api_client)
         };
@@ -123,7 +121,7 @@ impl CoreBuilder {
         let task_handler = TaskHandler::new(api_client, storage, exporter, handle)?;
         info!("TaskHandler initialized");
 
-        let core = Arc::new(Core::new(task_handler, sdk_api_client, config)?);
+        let core = Arc::new(Core::new(task_handler, sdk_api_client, paths)?);
         info!("Core service built successfully.");
 
         Ok((core, worker))
@@ -132,6 +130,6 @@ impl CoreBuilder {
 
 impl Default for CoreBuilder {
     fn default() -> Self {
-        Self::new(Config::default())
+        Self::new(CoreConfig::default())
     }
 }

@@ -130,7 +130,7 @@ impl<E: EmojiUpdateApi, S: Storage> HTMLGenerator<E, S> {
         page_name: &str,
     ) -> Result<HTMLPage> {
         info!("Generating HTML for {} posts.", posts.len());
-        let pic_quality = ctx.config.picture_definition;
+        let pic_quality = ctx.settings.picture_definition;
         let emoji_map = self.emoji_map.get_or_try_init().await.ok();
         debug!("Using picture quality: {pic_quality:?}");
         let pic_metas = extract_all_pic_metas(&posts, pic_quality, emoji_map);
@@ -160,7 +160,7 @@ impl<E: EmojiUpdateApi, S: Storage> HTMLGenerator<E, S> {
             pictures_to_export.len()
         );
         let content = self
-            .generate_page(posts, page_name, pic_quality, ctx.config.static_html)
+            .generate_page(posts, page_name, pic_quality, ctx.settings.static_html)
             .await?;
         info!("HTML content generated successfully.");
         Ok(HTMLPage {
@@ -187,7 +187,7 @@ impl<E: EmojiUpdateApi, S: Storage> HTMLGenerator<E, S> {
         let url = pic_meta.url();
         if let Some(source_path) = self
             .storage
-            .get_picture_path(&ctx.storage_paths(), url)
+            .get_picture_path(ctx.storage_paths(), url)
             .await?
         {
             let target_file_name = pic_url_to_filename(url).inspect_err(|e| {
