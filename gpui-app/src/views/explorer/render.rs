@@ -4,9 +4,8 @@
 //! 拆分的直接收益：`mod.rs` 从 900+ 行降到「状态 + 生命周期」量级，
 //! 改渲染不必再滚动穿过查询与批处理逻辑。
 
-use super::{
-    ExplorerView, PREVIEW_H_MARGIN_PX, PREVIEW_MAX_WIDTH_PX, PREVIEW_MIN_WIDTH_PX, column_count,
-};
+use super::state::column_count;
+use super::{ExplorerView, PREVIEW_H_MARGIN_PX, PREVIEW_MAX_WIDTH_PX, PREVIEW_MIN_WIDTH_PX};
 use gpui_kit::base::Dialog;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::ThemeStyled as _;
@@ -395,7 +394,7 @@ impl ExplorerView {
         };
         let mut grid = h_flex().gap_3().items_start().w_full().flex_1().min_h_0();
         // 瀑布流：轮询分列，各列独立堆叠，行间不对齐。
-        let n = column_count(window, self.cards.len());
+        let n = column_count(f32::from(window.viewport_size().width), self.cards.len());
         let mut buckets: Vec<Vec<Entity<PostCardView>>> = (0..n).map(|_| Vec::new()).collect();
         for (i, card) in self.cards.iter().enumerate() {
             buckets[i % n].push(card.clone());

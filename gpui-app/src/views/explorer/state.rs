@@ -6,8 +6,25 @@
 
 use weiback::core::task::{PostQuery, SearchTerm};
 
+use crate::components::post_card::{CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX};
+
+/// 内容区宽度估算：视口减侧边栏（展开 220；折叠 48，此时少算列偏安全，
+/// 卡片只会更宽不会溢出）减右列 p_5 两侧内边距。
+const SIDEBAR_WIDTH_PX: f32 = 220.0;
+const PAGE_PADDING_X_PX: f32 = 40.0;
+
 /// 批量任务一次取的条数（足够大即视作全量）。
 const BATCH_PAGE_SIZE: u32 = 1_000_000;
+
+/// 瀑布流列数：按 MIN 宽度能装下几列就算几列（不超过卡片数）。
+///
+/// 纯函数（只吃视口宽度），窄窗 / 超宽 / 空列表边界见单测。
+pub(crate) fn column_count(viewport_w: f32, card_count: usize) -> usize {
+    let content = (viewport_w - SIDEBAR_WIDTH_PX - PAGE_PADDING_X_PX).max(0.0);
+    let by_width =
+        ((content + CARD_GRID_GAP_PX) / (CARD_MIN_WIDTH_PX + CARD_GRID_GAP_PX)).floor() as usize;
+    by_width.max(1).min(card_count.max(1))
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct CollectedFilters {
@@ -83,5 +100,27 @@ mod tests {
         let q = CollectedFilters::default().to_query(1, 20);
         assert!(q.user_id.is_none() && q.search_term.is_none());
         assert!(!q.is_favorited && !q.reverse_order);
+    }
+
+    #[test]
+    fn column_count_narrow_window_keeps_one_column() {
+        // 极窄窗口内容宽被夹到 0，仍至少 1 列。
+        assert_eq!(super::column_count(0.0, 5), 1);
+        assert_eq!(super::column_count(300.0, 5), 1);
+    }
+
+    #[test]
+    fn column_count_wide_window_fits_by_card_min_width() {
+        // 1600 - 220 - 40 = 1340；(1340 + 12) / (320 + 12) = 4.07 → 4 列。
+        assert_eq!(super::column_count(1600.0, 10), 4);
+        // 3000 - 220 - 40 = 2740；(2740 + 12) / 332 = 8.28 → 8 列。
+        assert_eq!(super::column_count(3000.0, 20), 8);
+    }
+
+    #[test]
+    fn column_count_never_exceeds_card_count() {
+        assert_eq!(super::column_count(1600.0, 2), 2);
+        // 空列表也给 1 列，避免除零 / 空 buckets。
+        assert_eq!(super::column_count(1600.0, 0), 1);
     }
 }

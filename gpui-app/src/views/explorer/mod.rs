@@ -9,7 +9,7 @@
 //! - 清空筛选复位（含日期与页码）。
 //!
 //! 已知限制：瀑布流是「等分列 + 轮转分配」的近似实现（flex-wrap 会让同一行等高），
-//! 真 masonry 需手写列，见 `column_count` 与 `render_results`。
+//! 真 masonry 需手写列，见 `state::column_count` 与 `render_results`。
 
 mod ops;
 mod render;
@@ -31,9 +31,7 @@ use weiback::core::TaskRequest;
 use weiback::core::task::{AttachedImage, SearchTerm};
 
 use crate::components::lightbox::LightboxView;
-use crate::components::post_card::{
-    CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, CardCallbacks, PostCardView,
-};
+use crate::components::post_card::{CardCallbacks, PostCardView};
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
 use crate::ui_bridge::{notify_error, notify_info, submit_task_action};
@@ -43,25 +41,12 @@ const SEARCH_MODES: [&str; 2] = ["模糊", "严格"];
 
 /// 与 Tauri 版一致：12 条/页。
 pub(crate) const POSTS_PER_PAGE: u32 = 12;
-/// 内容区宽度估算：视口减侧边栏（展开 220；折叠 48，此时少算列偏安全，
-/// 卡片只会更宽不会溢出）减右列 p_5 两侧内边距。
-const SIDEBAR_WIDTH_PX: f32 = 220.0;
-const PAGE_PADDING_X_PX: f32 = 40.0;
 
 /// 预览弹窗宽度：随视口动态变化（视口宽减两侧留白），宽屏封顶居中，
 /// 避免固定宽度在大屏上过窄逼仄、小屏上溢出。
 const PREVIEW_MAX_WIDTH_PX: f32 = 880.0;
 const PREVIEW_H_MARGIN_PX: f32 = 80.0;
 const PREVIEW_MIN_WIDTH_PX: f32 = 320.0;
-
-/// 瀑布流列数：按 MIN 宽度能装下几列就算几列（不超过卡片数）。
-fn column_count(window: &Window, card_count: usize) -> usize {
-    let viewport_w: f32 = window.viewport_size().width.into();
-    let content = (viewport_w - SIDEBAR_WIDTH_PX - PAGE_PADDING_X_PX).max(0.0);
-    let by_width =
-        ((content + CARD_GRID_GAP_PX) / (CARD_MIN_WIDTH_PX + CARD_GRID_GAP_PX)).floor() as usize;
-    by_width.max(1).min(card_count.max(1))
-}
 
 pub struct ExplorerView {
     monitor: Entity<TaskMonitor>,
