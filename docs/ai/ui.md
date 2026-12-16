@@ -3,7 +3,7 @@
 > 读这篇当：加/改页面与组件、改渲染与布局、动图片管线、改关闭拦截。
 > 不用读当：动 GPUI API 本身（去 `gpui.md`）；改后端命令（去 `backend.md`）。
 > 涉及文件：`app.rs`、`nav.rs`、`prefs.rs`、`views/`、`components/`
-> 最后核对：2026-12-15
+> 最后核对：2026-12-16
 
 ## 分层与叶子
 
@@ -27,14 +27,17 @@ backend/              传输层（见 backend.md）
 
 | 页面 | 拆分 |
 |---|---|
-| `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery`（纯函数）、`ops.rs` 查询与批量动作、`render.rs` 元素 |
+| `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery`（纯函数）、`ops.rs` 查询/批量动作/导出任务参数、`render.rs` 元素 |
 | `settings/` | `mod.rs` 生命周期与字段、`form.rs` 校验/dirty/`SettingsPatch`、`ops.rs` 同步读 store/保存/选目录、`render.rs` |
 | `failures/` | `mod.rs` 状态与重试/清空、`render.rs` + 纯格式化函数（`reason_label`/`media_label`/`ago`） |
 | `user/` | `mod.rs` 视图与异步流程、`state.rs` 登录阶段迁移与手机号校验（纯函数 + 单测） |
 | `online_backup/` | `mod.rs` 视图与异步流程、`state.rs` 页数解析/备份类型映射/忙判定（纯函数 + 单测） |
-| 其余 | `manage.rs` / `about.rs` 单文件（+ `common.rs` 小工具） |
+| `manage/` | `mod.rs` 状态与生命周期、`ops.rs` 任务参数构造/提交/缩略图清理、`render.rs` `CardSpec` 表/卡片/确认弹窗 |
+| 其余 | `about.rs` 单文件（+ `common.rs` 小工具） |
 
 规则：`ops.rs` / `render.rs` **不写** `mod.rs` 的字段，只调方法。否则又变成隐式约定。
+任务参数构造（`TaskRequest` / 导出 `ExportJobOptions` 等）放页面 `ops.rs` 的纯函数里，
+渲染闭包只调 `ops`，不就地拼选项。
 
 设置页同步读 `config::snapshot()`，表单只保留一份 `AppConfig` 基线（不再另存缩略图快照）；
 保存经 `SettingsPatch` → `config::update` 只应用表单管理的字段，`data_dir` / `db_name` /
