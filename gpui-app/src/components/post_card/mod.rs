@@ -2,7 +2,7 @@
 //!
 //! 子包分层（UI 与逻辑分离）：
 //! - [`model`] —— 纯展示模型（无 gpui 依赖）：头部数据、角标种类、删除文案、尺寸常量；
-//! - [`actions`] —— 后端动作 + 点击冒泡边界契约（必读，见该模块文档）；
+//! - [`actions`] —— 后端动作编排 + 点击冒泡边界契约（必读，见该模块文档）；
 //! - 本文件 —— `PostCardView` 状态 + 薄渲染组装（只读模型，不做判定）。
 //!
 //! 图片与富文本都在别处：异步图片实体见 [`crate::components::async_image`]，
@@ -37,15 +37,12 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants as _};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName;
-use tracing::{error, info};
-use weiback::core::task::{AttachedImage, DeletePostOptions};
+use weiback::core::task::AttachedImage;
 
 use crate::acl::{CardData, LinkInfo};
-use crate::backend::{DeletePost, RebackupPost};
 use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
-use crate::ui_bridge::{notify_error, notify_success, spawn_call};
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
@@ -229,54 +226,6 @@ impl PostCardView {
         }
     }
 
-    /// 重备份按钮编排：单帖入队 + 通知。闭包里只调它（经 [`isolated`] 包装）。
-    fn rebackup(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
-        let id = view.read(cx).data.id;
-        spawn_call(
-            wh,
-            cx,
-            RebackupPost::new(id),
-            move |window, cx, result| match result {
-                Ok(()) => {
-                    info!("post rebackup enqueued: id={id}");
-                    notify_success(window, cx, "已加入重新备份队列");
-                }
-                Err(e) => {
-                    error!("post rebackup failed to start: {e}");
-                    notify_error(window, cx, "重新备份失败", e);
-                }
-            },
-        );
-    }
-
-    /// 删除确认（浅层/深层）编排。闭包里只调它（经 [`isolated`] 包装）。
-    fn delete_post(&mut self, deep: bool, wh: gpui_kit::AnyWindowHandle, cx: &mut Context<Self>) {
-        let id = self.data.id;
-        let options = DeletePostOptions { id, deep };
-        self.confirm_delete = false;
-        cx.notify();
-        let weak = cx.entity().downgrade();
-        let on_deleted = self.on_deleted.clone();
-        spawn_call(
-            wh,
-            cx,
-            DeletePost { options },
-            move |window, cx, result| match result {
-                Ok(()) => {
-                    info!("post deleted: id={id} deep={deep}");
-                    notify_success(window, cx, "帖子已删除");
-                    if let Some(cb) = on_deleted {
-                        cb(weak, wh, cx);
-                    }
-                }
-                Err(e) => {
-                    error!("delete post failed: {e}");
-                    notify_error(window, cx, "删除失败", e);
-                }
-            },
-        );
-    }
-
     /// 组装正文渲染输入（主帖 / 被转帖共用；正文与链接表按来源传入）。
     fn text_source<'a>(
         &'a self,
@@ -359,7 +308,7 @@ impl PostCardView {
                     .ghost()
                     .icon(Icon::new(IconName::RefreshCw).small())
                     .on_click(isolated(move |_, _, cx: &mut App| {
-                        Self::rebackup(&v, wh, cx);
+                        actions::rebackup(&v, wh, cx);
                     })),
             );
         }
@@ -430,7 +379,8 @@ impl PostCardView {
                         Button::new(("delete-shallow", id as u64))
                             .label("浅层删除")
                             .on_click(isolated(move |_, _, cx: &mut App| {
-                                shallow_view.update(cx, |v, cx| v.delete_post(false, wh, cx));
+                                shallow_view
+                                    .update(cx, |v, cx| actions::delete_post(v, false, wh, cx));
                             })),
                     )
                     .child(
@@ -438,7 +388,7 @@ impl PostCardView {
                             .danger()
                             .label("深层删除")
                             .on_click(isolated(move |_, _, cx: &mut App| {
-                                deep_view.update(cx, |v, cx| v.delete_post(true, wh, cx));
+                                deep_view.update(cx, |v, cx| actions::delete_post(v, true, wh, cx));
                             })),
                     ),
             )
