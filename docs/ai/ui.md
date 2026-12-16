@@ -43,10 +43,19 @@ backend/              传输层（见 backend.md）
 保存经 `SettingsPatch` → `config::update` 只应用表单管理的字段，`data_dir` / `db_name` /
 `sdk_config` 标“重启后生效”。
 
+## 组件拆分
+
+- `components/task_monitor/`：`state.rs` 纯状态与快照差分/节流/淡出（无 gpui 依赖，含单测）、
+  `render.rs` 渲染函数（接 `&TaskMonitor`，状态栏中央/右侧与侧边栏下载列表调用）、
+  `mod.rs` 只做模块组织与再导出（`TaskMonitor` 本体不挂渲染方法）。
+- `components/post_card/`：`model.rs` 纯展示模型、`actions.rs` 单卡动作编排 +
+  点击冒泡边界契约（`isolated` 必读）、`mod.rs` 卡片状态 + 渲染 + 回调接线。
+
 ## 状态与刷新
 
 - 每页一个 `Entity`；`TaskMonitor` 由 `app.rs` 注入（全局任务/下载状态、`is_busy`、`has_pending`）。
   它只管状态与展示，**不负责调度**——调度在 `weiback` 的 `TaskManager` 与 backend actor。
+  渲染是自由函数（`task_monitor::render_*`），状态由 `TaskMonitor` 自身方法维护。
 - 没有 router：`WeibackApp.current: NavPage`。
 - 视图常驻内存、切换不重建 → **进页要主动重查**，都在 `app.rs::navigate`：
   explorer 首次查询、failures reload、user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
