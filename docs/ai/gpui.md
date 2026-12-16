@@ -51,7 +51,7 @@
 - 窗口关闭可被否决：`window.on_window_should_close(cx, |window, cx| -> bool)` 是**同步**的，
   返回 `false` 即取消平台关闭请求。要弹确认框就在这个回调里弹，里面不能 await。
 - `img()` 吃 `Image { format, bytes, id }`；`format` 是 gpui-pre 的 `ImageFormat`，
-  从 `image::ImageFormat` **显式映射**（`image_loader::kit_format`），不要靠 `From`。
+  从 `image::ImageFormat` **显式映射**（`media::image_loader::kit_format`），不要靠 `From`。
   `id` 必须稳定（本项目用 `blob_id + 字节长度 + full`），否则同图重解会多一份常驻纹理。
 - `AsyncApp::update` / `read_global` 直接返回值，不是 `Result`。
 - 找组件 API 先翻 `ref/gpui-kit/crates/story/...`（`Icon` 在 `gpui_kit::component::Icon`、

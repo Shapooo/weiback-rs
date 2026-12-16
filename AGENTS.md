@@ -44,6 +44,7 @@ gpui-app/src
   backend/                     命令对象 + actor + 事件（传输层，无 Window/Notification）
   ui_bridge.rs                 事件 → 通知 / 状态栏 / 淡出（UI 策略）
   acl.rs                       唯一 import weiback::models::{Post, UrlStruct} 的文件
+  media/                       图片管线与缩略图磁盘缓存（非 UI，不 import 页面/组件）
   views/ components/           页面与可复用组件
 
 weiback/src

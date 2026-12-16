@@ -2,7 +2,7 @@
 
 > 读这篇当：加/改页面与组件、改渲染与布局、动图片管线、改关闭拦截。
 > 不用读当：动 GPUI API 本身（去 `gpui.md`）；改后端命令（去 `backend.md`）。
-> 涉及文件：`app.rs`、`nav.rs`、`prefs.rs`、`views/`、`components/`
+> 涉及文件：`app.rs`、`nav.rs`、`prefs.rs`、`views/`、`components/`、`media/`
 > 最后核对：2026-12-16
 
 ## 分层与叶子
@@ -11,11 +11,16 @@
 main.rs / app.rs      组合根：唯一允许认识所有页面
 views/*               页面：组合组件 + 页面自己的状态
 components/*          可复用 UI：不 import crate::app，不认识具体页面
+media/*               图片管线与磁盘缓存（非 UI 基础设施）
 prefs / nav / runtime 叶子：零 crate 内依赖
 backend/              传输层（见 backend.md）
 ```
 
 `components` 一旦 import `crate::app`，页面就再也拆不动了。这条比"少写点代码"重要。
+
+目录归属：`components/` 只放可复用视觉组件；`media/` 放图片加载/缓存/磁盘缓存
+（`image_loader`、`image_cache`、`thumb_disk`），它们不认识页面和布局，
+可被 `components` 与 `views` 调用，新基础设施代码不要再塞回 `components/`。
 
 ## 页面
 
@@ -45,6 +50,7 @@ backend/              传输层（见 backend.md）
 
 ## 组件拆分
 
+- `components/` 只保留视觉组件与组件的纯展示模型；图片管线与缓存不在其中（见 `media/`）。
 - `components/task_monitor/`：`state.rs` 纯状态与快照差分/节流/淡出（无 gpui 依赖，含单测）、
   `render.rs` 渲染函数（接 `&TaskMonitor`，状态栏中央/右侧与侧边栏下载列表调用）、
   `mod.rs` 只做模块组织与再导出（`TaskMonitor` 本体不挂渲染方法）。
@@ -73,11 +79,11 @@ backend/              传输层（见 backend.md）
 - 本页 busy 或全局 `TaskMonitor::is_busy()` 时全部按钮禁用；`observe` 检测 busy 由真转假 → 自动重查。
 - 失败通知走 sticky 且 3 秒节流（`TaskMonitor::should_notice_error`），文案指向本页。
 
-## 图片管线（三段，别绕开）
+## 图片管线（`media/`，三段，别绕开）
 
-1. `image_loader`：在途去重（同 `(blob_id, full)` 只发一次请求）+ 分发；完成时按宿主策略刷新
-2. `image_cache`：内存 LRU；同 id 复用同一 `Arc`，框架侧纹理也随之命中
-3. `thumb_disk`：磁盘缓存（默认 512MB，按 mtime 修剪，目录由 `prefs::default_thumb_dir()` 派生）；懒生成：内存 → 磁盘 → Actor 取原图再落盘；开关/上限每次从 `config::store` 唯一副本读
+1. `media::image_loader`：在途去重（同 `(blob_id, full)` 只发一次请求）+ 分发；完成时按宿主策略刷新
+2. `media::image_cache`：内存 LRU；同 id 复用同一 `Arc`，框架侧纹理也随之命中
+3. `media::thumb_disk`：磁盘缓存（默认 512MB，按 mtime 修剪，目录由 `prefs::default_thumb_dir()` 派生）；懒生成：内存 → 磁盘 → Actor 取原图再落盘；开关/上限每次从 `config::store` 唯一副本读
 
 `AsyncImage` 是普通 entity（**不是 view**），三态 加载中/成图/失败。
 刷新时机由宿主决定：卡片实现 `ImageLoadObserver` 做 60ms 尾缘合并，灯箱/独立头像直接 `notify` 自己。
