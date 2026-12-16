@@ -32,9 +32,9 @@ backend/              传输层（见 backend.md）
 
 | 页面 | 拆分 |
 |---|---|
-| `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery`（纯函数）、`ops.rs` 查询/批量动作/导出任务参数、`render.rs` 元素 |
+| `explorer/` | `mod.rs` 状态、`state.rs` 筛选 → `PostQuery` 与瀑布流列数（纯函数 + 单测）、`ops.rs` 查询/批量动作/导出任务参数、`render.rs` 元素 |
 | `settings/` | `mod.rs` 生命周期与字段、`form.rs` 校验/dirty/`SettingsPatch`、`ops.rs` 同步读 store/保存/选目录、`render.rs` |
-| `failures/` | `mod.rs` 状态与重试/清空、`render.rs` + 纯格式化函数（`reason_label`/`media_label`/`ago`） |
+| `failures/` | `mod.rs` 状态与重试/清空、`model.rs` 纯格式化函数（`reason_label`/`media_label`/`ago`）+ 单测、`render.rs` 元素 |
 | `user/` | `mod.rs` 视图与异步流程、`state.rs` 登录阶段迁移与手机号校验（纯函数 + 单测） |
 | `online_backup/` | `mod.rs` 视图与异步流程、`state.rs` 页数解析/备份类型映射/忙判定（纯函数 + 单测） |
 | `manage/` | `mod.rs` 状态与生命周期、`ops.rs` 任务参数构造/提交/缩略图清理、`render.rs` `CardSpec` 表/卡片/确认弹窗 |
