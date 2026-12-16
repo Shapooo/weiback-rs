@@ -19,12 +19,12 @@ use weiback::core::TaskRequest;
 use weiback::core::task::{BackupFavoritesOptions, BackupUserPostsOptions};
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, LoginState, StartTask};
+use crate::backend::LoginState;
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::ui::busy_label;
 use crate::components::user_selector::UserSelector;
-use crate::ui_bridge::{notify_error, notify_success};
-use tracing::{error, info, warn};
+use crate::ui_bridge::{notify_error, spawn_call, submit_task_action};
+use tracing::{error, warn};
 
 mod state;
 use state::{BACKUP_TYPES, action_busy, backup_type_at, backup_type_idx, parse_pages};
@@ -117,66 +117,68 @@ impl OnlineBackupView {
                 return;
             }
         };
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        self.busy_user = true;
-        cx.notify();
-        let done = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let uid = match uid_opt {
-                Some(uid) => uid,
-                None => match client.call(LoginState).await {
-                    Ok(Some(user)) => user.id,
-                    _ => {
-                        warn!("backup user rejected: not logged in and no user given");
-                        cx.update(|cx| {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                notify_error(
-                                    window,
-                                    cx,
-                                    "备份失败",
-                                    "请输入用户ID或选择一个用户（未登录时需填写）",
-                                );
-                            });
-                        });
-                        cx.update(|cx| {
-                            done.update(cx, |v, cx| {
-                                v.busy_user = false;
-                                cx.notify();
-                            });
-                        });
-                        return;
-                    }
-                },
-            };
-            let result = client
-                .call(StartTask::new(TaskRequest::BackupUser(
-                    BackupUserPostsOptions {
-                        num_pages,
-                        uid,
-                        backup_type,
-                    },
-                )))
-                .await;
-            cx.update(|cx| {
-                let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("backup user enqueued: uid={uid} pages={num_pages}");
-                        notify_success(window, cx, "用户备份任务已成功启动")
-                    }
-                    Err(e) => {
-                        error!("backup user failed to start: {e}");
-                        notify_error(window, cx, "备份失败", e)
-                    }
+        let view = cx.entity();
+        match uid_opt {
+            Some(uid) => {
+                let request = TaskRequest::BackupUser(BackupUserPostsOptions {
+                    num_pages,
+                    uid,
+                    backup_type,
                 });
-            });
-            cx.update(|cx| {
-                done.update(cx, |v, cx| {
-                    v.busy_user = false;
+                submit_task_action(
+                    &view,
+                    window_handle,
+                    cx,
+                    request,
+                    |v| v.busy_user = true,
+                    |v| v.busy_user = false,
+                );
+            }
+            None => {
+                view.update(cx, |v, cx| {
+                    v.busy_user = true;
                     cx.notify();
                 });
-            });
-        })
-        .detach();
+                let this = view.clone();
+                spawn_call(window_handle, cx, LoginState, move |window, cx, result| {
+                    let user = match result {
+                        Ok(Some(user)) => Some(user),
+                        Ok(None) => None,
+                        Err(e) => {
+                            error!("query login state failed: {e}");
+                            None
+                        }
+                    };
+                    if let Some(user) = user {
+                        let request = TaskRequest::BackupUser(BackupUserPostsOptions {
+                            num_pages,
+                            uid: user.id,
+                            backup_type,
+                        });
+                        submit_task_action(
+                            &this,
+                            window_handle,
+                            cx,
+                            request,
+                            |v| v.busy_user = true,
+                            |v| v.busy_user = false,
+                        );
+                    } else {
+                        warn!("backup user rejected: not logged in and no user given");
+                        notify_error(
+                            window,
+                            cx,
+                            "备份失败",
+                            "请输入用户ID或选择一个用户（未登录时需填写）",
+                        );
+                        this.update(cx, |v, cx| {
+                            v.busy_user = false;
+                            cx.notify();
+                        });
+                    }
+                });
+            }
+        }
     }
 
     /// 收藏备份按钮逻辑。闭包里只调它。
@@ -194,36 +196,15 @@ impl OnlineBackupView {
                 return;
             }
         };
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        self.busy_fav = true;
-        cx.notify();
-        let done = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = client
-                .call(StartTask::new(TaskRequest::BackupFavorites(
-                    BackupFavoritesOptions { num_pages },
-                )))
-                .await;
-            cx.update(|cx| {
-                let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("backup favorites enqueued: pages={num_pages}");
-                        notify_success(window, cx, "收藏备份任务已成功启动")
-                    }
-                    Err(e) => {
-                        error!("backup favorites failed to start: {e}");
-                        notify_error(window, cx, "备份失败", e)
-                    }
-                });
-            });
-            cx.update(|cx| {
-                done.update(cx, |v, cx| {
-                    v.busy_fav = false;
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+        let request = TaskRequest::BackupFavorites(BackupFavoritesOptions { num_pages });
+        submit_task_action(
+            &cx.entity(),
+            window_handle,
+            cx,
+            request,
+            |v| v.busy_fav = true,
+            |v| v.busy_fav = false,
+        );
     }
 
     /// 取消已备份收藏按钮逻辑。闭包里只调它。
@@ -232,34 +213,15 @@ impl OnlineBackupView {
         window_handle: gpui_kit::AnyWindowHandle,
         cx: &mut Context<Self>,
     ) {
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        self.busy_unfav = true;
-        cx.notify();
-        let done = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = client
-                .call(StartTask::new(TaskRequest::UnfavoritePosts))
-                .await;
-            cx.update(|cx| {
-                let _ = window_handle.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("unfavorite started");
-                        notify_success(window, cx, "开始取消已备份收藏")
-                    }
-                    Err(e) => {
-                        error!("unfavorite failed to start: {e}");
-                        notify_error(window, cx, "取消收藏失败", e)
-                    }
-                });
-            });
-            cx.update(|cx| {
-                done.update(cx, |v, cx| {
-                    v.busy_unfav = false;
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+        let request = TaskRequest::UnfavoritePosts;
+        submit_task_action(
+            &cx.entity(),
+            window_handle,
+            cx,
+            request,
+            |v| v.busy_unfav = true,
+            |v| v.busy_unfav = false,
+        );
     }
 
     /// 用户备份卡片：选择器 + 类型 + 页数 + 提交按钮。

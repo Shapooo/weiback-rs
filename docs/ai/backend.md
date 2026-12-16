@@ -82,6 +82,11 @@ blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程—
 `ui_bridge::error_label` 把 `TaskErrorType`（`DownloadMedia` / `Favorite` / `Post` / `Other`）
 映射成通知标题与补救提示。加错误类别改那里，不要在页面里各写一套文案。
 
+页面里的异步调用统一走 `ui_bridge` 的两个助手，不要各写「取全局 client → spawn → 回前台」模板：
+`spawn_call(wh, cx, op, on_result)` 只负责取 `BackendClient`、spawn、回前台分发 `Result<O::Output, BackendError>`；
+长任务走 `submit_task_action(view, wh, cx, request, set_busy, clear_busy)`，统一置忙/清忙与成功/失败通知，
+文案由纯函数 `task_success_message` / `task_failure_title` 按 `TaskRequest` 推导（加任务变体时同步改这两处）。
+
 ## 配置不经 actor
 
 配置读写只归前端 `config` 模块：设置页同步读 `config::store` 的唯一 `AppConfig` 副本，

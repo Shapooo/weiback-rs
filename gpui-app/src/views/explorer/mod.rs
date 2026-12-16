@@ -26,18 +26,17 @@ use gpui_kit::component::{IndexPath, v_flex};
 use gpui_kit::{AppContext as _, *};
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::{error, info, warn};
+use tracing::warn;
 use weiback::core::TaskRequest;
 use weiback::core::task::{AttachedImage, ExportJobOptions, ExportOutputConfig, SearchTerm};
 
-use crate::backend::{BackendClient, BackendResult, StartTask};
 use crate::components::lightbox::LightboxView;
 use crate::components::post_card::{
     CARD_GRID_GAP_PX, CARD_MIN_WIDTH_PX, CardCallbacks, PostCardView,
 };
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::user_selector::UserSelector;
-use crate::ui_bridge::{notify_error, notify_info, notify_success};
+use crate::ui_bridge::{notify_error, notify_info, submit_task_action};
 
 /// 正文搜索模式下拉。
 const SEARCH_MODES: [&str; 2] = ["模糊", "严格"];
@@ -392,7 +391,7 @@ impl ExplorerView {
             multiple: false,
             prompt: Some("选择导出目录".into()),
         });
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        let view = view.clone();
         cx.spawn(async move |cx| {
             let dir = match picked.await {
                 Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
@@ -416,20 +415,15 @@ impl ExplorerView {
                     export_dir: dir,
                 },
             };
-            let result = client
-                .call(StartTask::new(TaskRequest::Export(options)))
-                .await;
             cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("export enqueued");
-                        notify_success(window, cx, "导出任务已成功启动")
-                    }
-                    Err(e) => {
-                        error!("export failed to start: {e}");
-                        notify_error(window, cx, "启动导出任务失败", e)
-                    }
-                });
+                submit_task_action(
+                    &view,
+                    wh,
+                    cx,
+                    TaskRequest::Export(options),
+                    |v| v.busy = true,
+                    |v| v.busy = false,
+                );
             });
         })
         .detach();
@@ -437,74 +431,46 @@ impl ExplorerView {
 
     /// 重备份筛选结果（全量查询）。闭包里只调它。
     fn rebackup_posts(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
-        Self::run_batch(
-            view,
-            wh,
-            cx,
-            "rebackup",
-            "批量重新备份任务已成功启动",
-            |client, query| async move {
-                client
-                    .call(StartTask::new(TaskRequest::RebackupPosts(query)))
-                    .await
-            },
-        );
-    }
-
-    /// 重备份缺失图片（全量查询）。闭包里只调它。
-    fn rebackup_missing_images(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
-        Self::run_batch(
-            view,
-            wh,
-            cx,
-            "rebackup-missing",
-            "重新备份缺失图片任务已成功启动",
-            |client, query| async move {
-                client
-                    .call(StartTask::new(TaskRequest::RebackupMissingImages(query)))
-                    .await
-            },
-        );
-    }
-
-    /// 两个重备份按钮的公共流程：解析筛选 → 全量查询 → 入队 → 上屏。
-    fn run_batch<Fut>(
-        view: &Entity<Self>,
-        wh: gpui_kit::AnyWindowHandle,
-        cx: &mut App,
-        action: &'static str,
-        success_msg: &'static str,
-        run: impl FnOnce(BackendClient, weiback::core::task::PostQuery) -> Fut + Send + 'static,
-    ) where
-        Fut: Future<Output = BackendResult<()>> + Send + 'static,
-    {
         let query = match view.read(cx).collect_filters(cx) {
             Ok(f) => f.to_batch_query(),
             Err(msg) => {
-                warn!("{action} rejected: {msg}");
+                warn!("rebackup rejected: {msg}");
                 let _ = wh.update(cx, |_, window, cx| {
                     notify_error(window, cx, "任务启动失败", &msg);
                 });
                 return;
             }
         };
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        cx.spawn(async move |cx| {
-            let result = run(client, query).await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("{action} enqueued");
-                        notify_success(window, cx, success_msg)
-                    }
-                    Err(e) => {
-                        error!("{action} failed to start: {e}");
-                        notify_error(window, cx, "任务启动失败", e)
-                    }
+        submit_task_action(
+            view,
+            wh,
+            cx,
+            TaskRequest::RebackupPosts(query),
+            |v| v.busy = true,
+            |v| v.busy = false,
+        );
+    }
+
+    /// 重备份缺失图片（全量查询）。闭包里只调它。
+    fn rebackup_missing_images(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+        let query = match view.read(cx).collect_filters(cx) {
+            Ok(f) => f.to_batch_query(),
+            Err(msg) => {
+                warn!("rebackup-missing rejected: {msg}");
+                let _ = wh.update(cx, |_, window, cx| {
+                    notify_error(window, cx, "任务启动失败", &msg);
                 });
-            });
-        })
-        .detach();
+                return;
+            }
+        };
+        submit_task_action(
+            view,
+            wh,
+            cx,
+            TaskRequest::RebackupMissingImages(query),
+            |v| v.busy = true,
+            |v| v.busy = false,
+        );
     }
 
     /// 清空筛选复位（含日期与页码）。闭包里只调它。

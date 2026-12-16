@@ -9,15 +9,15 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::v_flex;
-use gpui_kit::{AppContext as _, *};
+use gpui_kit::*;
 use tracing::{debug, error};
 use weiback::core::TaskRequest;
 use weiback::core::task::RetryFailedMediaOptions;
 use weiback::media_failure::FailedMediaEntry;
 
-use crate::backend::{BackendClient, ClearFailedMedia, ListFailedMedia, StartTask};
+use crate::backend::{ClearFailedMedia, ListFailedMedia};
 use crate::components::task_monitor::TaskMonitor;
-use crate::ui_bridge::{notify_error, notify_info, notify_success};
+use crate::ui_bridge::{notify_error, notify_success, spawn_call, submit_task_action};
 
 mod render;
 
@@ -67,112 +67,87 @@ impl FailuresView {
 
     /// 重新读取清单（幂等，任务结束后也会调用）。
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         let this = cx.weak_entity();
+        let wh = self.window_handle;
         self.loading = true;
         self.error = None;
         cx.notify();
-        cx.spawn(async move |_, cx| {
-            let result = client.call(ListFailedMedia).await;
-            cx.update(|cx| {
-                let _ = this.update(cx, |v, cx| {
-                    v.loading = false;
-                    match result {
-                        Ok(entries) => {
-                            debug!("failed media reloaded: {} item(s)", entries.len());
-                            v.entries = entries;
-                        }
-                        Err(e) => {
-                            error!("list failed media failed: {e}");
-                            v.error = Some(e.to_string());
-                        }
+        spawn_call(wh, cx, ListFailedMedia, move |_, cx, result| {
+            let _ = this.update(cx, |v, cx| {
+                v.loading = false;
+                match result {
+                    Ok(entries) => {
+                        debug!("failed media reloaded: {} item(s)", entries.len());
+                        v.entries = entries;
                     }
-                    cx.notify();
-                });
+                    Err(e) => {
+                        error!("list failed media failed: {e}");
+                        v.error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
             });
-        })
-        .detach();
+        });
     }
 
     /// 提交重试：`urls = None` 表示重试全部。
     fn retry(view: &Entity<Self>, urls: Option<Vec<String>>, wh: AnyWindowHandle, cx: &mut App) {
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        view.update(cx, |v, cx| {
-            v.busy = true;
-            cx.notify();
-        });
-        let this = view.clone();
-        cx.spawn(async move |cx| {
-            let result = client
-                .call(StartTask::new(TaskRequest::RetryFailedMedia(
-                    RetryFailedMediaOptions { urls },
-                )))
-                .await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(()) => notify_info(window, cx, "已开始重试，进度见底部状态栏"),
-                    Err(e) => notify_error(window, cx, "重试启动失败", e),
-                });
-                this.update(cx, |v, cx| {
-                    v.busy = false;
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+        let request = TaskRequest::RetryFailedMedia(RetryFailedMediaOptions { urls });
+        submit_task_action(view, wh, cx, request, |v| v.busy = true, |v| v.busy = false);
     }
 
     /// 忽略单条 = 从清单移除（下次备份失败会重新写入）。
     fn forget(view: &Entity<Self>, url: String, wh: AnyWindowHandle, cx: &mut App) {
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         let this = view.clone();
-        cx.spawn(async move |cx| {
-            let result = client
-                .call(ClearFailedMedia {
-                    urls: Some(vec![url.clone()]),
-                })
-                .await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(_) => notify_success(window, cx, "已忽略该项"),
-                    Err(e) => notify_error(window, cx, "忽略失败", e),
-                });
-                if result.is_ok() {
+        let url_key = url.clone();
+        spawn_call(
+            wh,
+            cx,
+            ClearFailedMedia {
+                urls: Some(vec![url]),
+            },
+            move |window, cx, result| match result {
+                Ok(_) => {
+                    notify_success(window, cx, "已忽略该项");
                     this.update(cx, |v, cx| {
-                        v.entries.retain(|e| e.url != url);
+                        v.entries.retain(|e| e.url != url_key);
                         cx.notify();
                     });
                 }
-            });
-        })
-        .detach();
+                Err(e) => notify_error(window, cx, "忽略失败", e),
+            },
+        );
     }
 
     /// 清空整个清单（二次确认后调用）。
     fn clear(view: &Entity<Self>, wh: AnyWindowHandle, cx: &mut App) {
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
         view.update(cx, |v, cx| {
             v.busy = true;
             cx.notify();
         });
         let this = view.clone();
-        cx.spawn(async move |cx| {
-            let result = client.call(ClearFailedMedia { urls: None }).await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(n) => notify_success(window, cx, format!("已清空 {n} 项")),
-                    Err(e) => notify_error(window, cx, "清空失败清单失败", e),
-                });
-                this.update(cx, |v, cx| {
-                    v.busy = false;
-                    if result.is_ok() {
+        spawn_call(
+            wh,
+            cx,
+            ClearFailedMedia { urls: None },
+            move |window, cx, result| match result {
+                Ok(n) => {
+                    notify_success(window, cx, format!("已清空 {n} 项"));
+                    this.update(cx, |v, cx| {
+                        v.busy = false;
                         v.entries.clear();
-                    }
-                    cx.notify();
-                });
-            });
-        })
-        .detach();
+                        cx.notify();
+                    });
+                }
+                Err(e) => {
+                    notify_error(window, cx, "清空失败清单失败", e);
+                    this.update(cx, |v, cx| {
+                        v.busy = false;
+                        cx.notify();
+                    });
+                }
+            },
+        );
     }
 
     fn open_clear_dialog(

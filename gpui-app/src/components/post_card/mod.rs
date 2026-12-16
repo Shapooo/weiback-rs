@@ -41,11 +41,11 @@ use tracing::{error, info};
 use weiback::core::task::{AttachedImage, DeletePostOptions};
 
 use crate::acl::{CardData, LinkInfo};
-use crate::backend::BackendClient;
+use crate::backend::{DeletePost, RebackupPost};
 use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
-use crate::ui_bridge::{notify_error, notify_success};
+use crate::ui_bridge::{notify_error, notify_success, spawn_call};
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
@@ -232,55 +232,49 @@ impl PostCardView {
     /// 重备份按钮编排：单帖入队 + 通知。闭包里只调它（经 [`isolated`] 包装）。
     fn rebackup(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
         let id = view.read(cx).data.id;
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-        cx.spawn(async move |cx| {
-            let result = actions::rebackup_post(&client, id).await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("post rebackup enqueued: id={id}");
-                        notify_success(window, cx, "已加入重新备份队列")
-                    }
-                    Err(e) => {
-                        error!("post rebackup failed to start: {e}");
-                        notify_error(window, cx, "重新备份失败", e)
-                    }
-                });
-            });
-        })
-        .detach();
+        spawn_call(
+            wh,
+            cx,
+            RebackupPost::new(id),
+            move |window, cx, result| match result {
+                Ok(()) => {
+                    info!("post rebackup enqueued: id={id}");
+                    notify_success(window, cx, "已加入重新备份队列");
+                }
+                Err(e) => {
+                    error!("post rebackup failed to start: {e}");
+                    notify_error(window, cx, "重新备份失败", e);
+                }
+            },
+        );
     }
 
     /// 删除确认（浅层/深层）编排。闭包里只调它（经 [`isolated`] 包装）。
     fn delete_post(&mut self, deep: bool, wh: gpui_kit::AnyWindowHandle, cx: &mut Context<Self>) {
-        let DeletePostOptions { id, deep } = DeletePostOptions {
-            id: self.data.id,
-            deep,
-        };
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        let id = self.data.id;
+        let options = DeletePostOptions { id, deep };
         self.confirm_delete = false;
         cx.notify();
         let weak = cx.entity().downgrade();
         let on_deleted = self.on_deleted.clone();
-        cx.spawn(async move |_, cx| {
-            let result = actions::delete_post(&client, DeletePostOptions { id, deep }).await;
-            cx.update(|cx| {
-                let _ = wh.update(cx, |_, window, cx| match &result {
-                    Ok(()) => {
-                        info!("post deleted: id={id} deep={deep}");
-                        notify_success(window, cx, "帖子已删除");
-                        if let Some(cb) = on_deleted {
-                            cb(weak, wh, cx);
-                        }
+        spawn_call(
+            wh,
+            cx,
+            DeletePost { options },
+            move |window, cx, result| match result {
+                Ok(()) => {
+                    info!("post deleted: id={id} deep={deep}");
+                    notify_success(window, cx, "帖子已删除");
+                    if let Some(cb) = on_deleted {
+                        cb(weak, wh, cx);
                     }
-                    Err(e) => {
-                        error!("delete post failed: {e}");
-                        notify_error(window, cx, "删除失败", e)
-                    }
-                });
-            });
-        })
-        .detach();
+                }
+                Err(e) => {
+                    error!("delete post failed: {e}");
+                    notify_error(window, cx, "删除失败", e);
+                }
+            },
+        );
     }
 
     /// 组装正文渲染输入（主帖 / 被转帖共用；正文与链接表按来源传入）。

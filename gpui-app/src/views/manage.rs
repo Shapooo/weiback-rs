@@ -15,15 +15,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::{AppContext as _, *};
+use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use tracing::{error, info};
 use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
 
 use super::common::is_wide;
-use crate::backend::{BackendClient, BackendResult, StartTask};
-use crate::ui_bridge::{notify_error, notify_success};
+use crate::ui_bridge::{notify_error, notify_success, submit_task_action};
 
 use crate::components::task_monitor::TaskMonitor;
 use crate::components::thumb_disk::{self, ThumbStats, format_bytes};
@@ -53,14 +51,13 @@ struct CardSpec {
     on_open: fn(&Entity<ManageView>, gpui_kit::AnyWindowHandle, &mut Window, &mut App),
 }
 
-/// 确认框内动作按钮的静态配置（`run` 因类型各异单独传）。
+/// 确认框内动作按钮的静态配置（`request` 因选项各异单独传）。
 #[derive(Clone, Copy)]
 struct ConfirmSpec {
     id: &'static str,
     label: &'static str,
     danger: bool,
     slot: BusySlot,
-    success_msg: &'static str,
 }
 
 pub struct ManageView {
@@ -203,20 +200,13 @@ impl ManageView {
     }
 
     /// 提交按钮（确认框内用）：先关框再提交长任务。闭包里只调它。
-    fn confirm_button<Fut>(
+    fn confirm_button(
         spec: ConfirmSpec,
         view: &Entity<Self>,
         wh: gpui_kit::AnyWindowHandle,
-        run: impl FnOnce(BackendClient) -> Fut + Send + 'static,
-    ) -> AnyElement
-    where
-        Fut: Future<Output = BackendResult<()>> + Send + 'static,
-    {
-        use std::cell::RefCell;
-        use std::rc::Rc;
-
+        request: TaskRequest,
+    ) -> AnyElement {
         let view = view.clone();
-        let run = Rc::new(RefCell::new(Some(run)));
         let mut button = Button::new(spec.id).label(spec.label);
         button = if spec.danger {
             button.danger()
@@ -224,13 +214,17 @@ impl ManageView {
             button.primary()
         };
         let slot = spec.slot;
-        let success_msg = spec.success_msg;
         button
             .on_click(move |_, window, cx: &mut App| {
                 window.close_dialog(cx);
-                if let Some(run) = run.borrow_mut().take() {
-                    submit_task(view.clone(), slot, wh, cx, success_msg, run);
-                }
+                submit_task_action(
+                    &view,
+                    wh,
+                    cx,
+                    request.clone(),
+                    move |v| v.busy = Some(slot),
+                    |v| v.busy = None,
+                );
             })
             .into_any_element()
     }
@@ -265,19 +259,12 @@ impl ManageView {
                             label: "保留最高清晰度",
                             danger: false,
                             slot: BusySlot::Pics,
-                            success_msg: "图片清理任务已启动",
                         },
                         &highest_view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupPictures(
-                                    CleanupPicturesOptions {
-                                        policy: ResolutionPolicy::Highest,
-                                    },
-                                )))
-                                .await
-                        },
+                        TaskRequest::CleanupPictures(CleanupPicturesOptions {
+                            policy: ResolutionPolicy::Highest,
+                        }),
                     ),
                     Self::confirm_button(
                         ConfirmSpec {
@@ -285,19 +272,12 @@ impl ManageView {
                             label: "保留最低清晰度",
                             danger: false,
                             slot: BusySlot::Pics,
-                            success_msg: "图片清理任务已启动",
                         },
                         &lowest_view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupPictures(
-                                    CleanupPicturesOptions {
-                                        policy: ResolutionPolicy::Lowest,
-                                    },
-                                )))
-                                .await
-                        },
+                        TaskRequest::CleanupPictures(CleanupPicturesOptions {
+                            policy: ResolutionPolicy::Lowest,
+                        }),
                     ),
                 ]))
         });
@@ -335,15 +315,10 @@ impl ManageView {
                             label: "开始清理",
                             danger: false,
                             slot: BusySlot::Avatars,
-                            success_msg: "失效头像清理任务已启动",
                         },
                         &view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupOutdatedAvatars))
-                                .await
-                        },
+                        TaskRequest::CleanupOutdatedAvatars,
                     )],
                 ))
         });
@@ -379,19 +354,12 @@ impl ManageView {
                             label: "标准清理",
                             danger: false,
                             slot: BusySlot::Posts,
-                            success_msg: "失效内容清理任务已启动",
                         },
                         &standard_view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupInvalidPosts(
-                                    CleanupInvalidPostsOptions {
-                                        clean_retweeted_invalid: false,
-                                    },
-                                )))
-                                .await
-                        },
+                        TaskRequest::CleanupInvalidPosts(CleanupInvalidPostsOptions {
+                            clean_retweeted_invalid: false,
+                        }),
                     ),
                     Self::confirm_button(
                         ConfirmSpec {
@@ -399,19 +367,12 @@ impl ManageView {
                             label: "深度清理",
                             danger: true,
                             slot: BusySlot::Posts,
-                            success_msg: "失效内容清理任务已启动",
                         },
                         &deep_view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupInvalidPosts(
-                                    CleanupInvalidPostsOptions {
-                                        clean_retweeted_invalid: true,
-                                    },
-                                )))
-                                .await
-                        },
+                        TaskRequest::CleanupInvalidPosts(CleanupInvalidPostsOptions {
+                            clean_retweeted_invalid: true,
+                        }),
                     ),
                 ]))
         });
@@ -521,55 +482,14 @@ impl ManageView {
                             label: "开始清理",
                             danger: true,
                             slot: BusySlot::InvalidPics,
-                            success_msg: "失效图片清理任务已启动",
                         },
                         &view,
                         wh,
-                        |client| async move {
-                            client
-                                .call(StartTask::new(TaskRequest::CleanupInvalidPictures))
-                                .await
-                        },
+                        TaskRequest::CleanupInvalidPictures,
                     )],
                 ))
         });
     }
-}
-
-/// 提交一个长任务：置忙 → Actor 执行 → 上屏 → 清忙。
-fn submit_task<Fut>(
-    view: Entity<ManageView>,
-    slot: BusySlot,
-    window_handle: gpui_kit::AnyWindowHandle,
-    cx: &mut App,
-    success_msg: &'static str,
-    run: impl FnOnce(BackendClient) -> Fut + Send + 'static,
-) where
-    Fut: Future<Output = BackendResult<()>> + Send + 'static,
-{
-    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-    view.update(cx, |v, cx| {
-        v.busy = Some(slot);
-        cx.notify();
-    });
-    cx.spawn(async move |cx| {
-        let result = run(client).await;
-        match &result {
-            Ok(()) => info!("cleanup task enqueued: {success_msg}"),
-            Err(e) => error!("cleanup task failed to start: {e}"),
-        }
-        cx.update(|cx| {
-            let _ = window_handle.update(cx, |_, window, cx| match &result {
-                Ok(()) => notify_success(window, cx, success_msg),
-                Err(e) => notify_error(window, cx, "清理任务启动失败", e),
-            });
-            view.update(cx, |v, cx| {
-                v.busy = None;
-                cx.notify();
-            });
-        });
-    })
-    .detach();
 }
 
 impl Render for ManageView {

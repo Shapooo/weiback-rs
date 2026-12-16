@@ -16,8 +16,8 @@ use gpui_kit::{AppContext as _, *};
 use tracing::{debug, error, info, warn};
 use weiback::models::User;
 
-use crate::backend::{BackendClient, GetSmsCode, Login, LoginState};
-use crate::ui_bridge::{notify_error, notify_info, notify_success};
+use crate::backend::{GetSmsCode, Login, LoginState};
+use crate::ui_bridge::{notify_error, notify_info, notify_success, spawn_call};
 
 mod state;
 use state::{LoginPhase, is_valid_phone};
@@ -86,38 +86,34 @@ impl UserView {
             );
             return;
         }
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        let view = cx.entity();
         self.set_busy(true, cx);
-        let done = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = client
-                .call(GetSmsCode {
-                    phone: phone.clone(),
-                })
-                .await;
-            cx.update(|cx| {
-                let _ = window_handle.update(cx, |_, window, cx| match result {
-                    Ok(()) => {
-                        done.update(cx, |v, cx| {
-                            v.phase.sms_sent(phone.clone());
-                            v.busy = false;
-                            cx.notify();
-                        });
-                        info!("sms code sent to {phone}");
-                        notify_success(window, cx, format!("验证码已发送至 {phone}"));
-                    }
-                    Err(e) => {
-                        done.update(cx, |v, cx| {
-                            v.busy = false;
-                            cx.notify();
-                        });
-                        error!("get sms code failed: {e}");
-                        notify_error(window, cx, "发送验证码失败", &e);
-                    }
-                });
-            });
-        })
-        .detach();
+        spawn_call(
+            window_handle,
+            cx,
+            GetSmsCode {
+                phone: phone.clone(),
+            },
+            move |window, cx, result| match result {
+                Ok(()) => {
+                    view.update(cx, |v, cx| {
+                        v.phase.sms_sent(phone.clone());
+                        v.busy = false;
+                        cx.notify();
+                    });
+                    info!("sms code sent to {phone}");
+                    notify_success(window, cx, format!("验证码已发送至 {phone}"));
+                }
+                Err(e) => {
+                    view.update(cx, |v, cx| {
+                        v.busy = false;
+                        cx.notify();
+                    });
+                    error!("get sms code failed: {e}");
+                    notify_error(window, cx, "发送验证码失败", &e);
+                }
+            },
+        );
     }
 
     /// 读 OTP → 登录 → 切到已登录态。闭包里只调它。
@@ -126,35 +122,33 @@ impl UserView {
         if code.chars().count() != 6 {
             return;
         }
-        let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
+        let view = cx.entity();
         self.set_busy(true, cx);
-        let done = cx.entity();
-        cx.spawn(async move |_, cx| {
-            let result = client.call(Login { code }).await;
-            cx.update(|cx| {
-                let _ = window_handle.update(cx, |_, window, cx| match result {
-                    Ok(user) => {
-                        let name = user.screen_name.clone();
-                        done.update(cx, |v, cx| {
-                            v.phase.logged_in(user);
-                            v.busy = false;
-                            cx.notify();
-                        });
-                        info!("login succeeded: {name}");
-                        notify_success(window, cx, format!("欢迎回来，{name}"));
-                    }
-                    Err(e) => {
-                        done.update(cx, |v, cx| {
-                            v.busy = false;
-                            cx.notify();
-                        });
-                        error!("login failed: {e}");
-                        notify_error(window, cx, "登录失败", &e);
-                    }
-                });
-            });
-        })
-        .detach();
+        spawn_call(
+            window_handle,
+            cx,
+            Login { code },
+            move |window, cx, result| match result {
+                Ok(user) => {
+                    let name = user.screen_name.clone();
+                    view.update(cx, |v, cx| {
+                        v.phase.logged_in(user);
+                        v.busy = false;
+                        cx.notify();
+                    });
+                    info!("login succeeded: {name}");
+                    notify_success(window, cx, format!("欢迎回来，{name}"));
+                }
+                Err(e) => {
+                    view.update(cx, |v, cx| {
+                        v.busy = false;
+                        cx.notify();
+                    });
+                    error!("login failed: {e}");
+                    notify_error(window, cx, "登录失败", &e);
+                }
+            },
+        );
     }
 }
 
@@ -164,40 +158,38 @@ fn spawn_login_state(
     window_handle: gpui_kit::AnyWindowHandle,
     cx: &mut App,
 ) {
-    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
-    cx.spawn(async move |cx| {
-        let result = client.call(LoginState).await;
-        cx.update(|cx| {
-            let _ = window_handle.update(cx, |_, window, cx| match result {
-                Ok(Some(user)) => {
-                    debug!("session restored: {} ({})", user.screen_name, user.id);
-                    let _ = view.update(cx, |v, cx| {
-                        v.phase.restore(Some(user));
-                        v.busy = false;
-                        cx.notify();
-                    });
-                }
-                Ok(None) => {
-                    debug!("no session, show phone login");
-                    let _ = view.update(cx, |v, cx| {
-                        v.phase.restore(None);
-                        v.busy = false;
-                        cx.notify();
-                    });
-                }
-                Err(e) => {
-                    error!("query login state failed: {e}");
-                    let _ = view.update(cx, |v, cx| {
-                        v.phase.restore(None);
-                        v.busy = false;
-                        cx.notify();
-                    });
-                    notify_error(window, cx, "查询登录状态失败", &e);
-                }
-            });
-        });
-    })
-    .detach();
+    spawn_call(
+        window_handle,
+        cx,
+        LoginState,
+        move |window, cx, result| match result {
+            Ok(Some(user)) => {
+                debug!("session restored: {} ({})", user.screen_name, user.id);
+                let _ = view.update(cx, |v, cx| {
+                    v.phase.restore(Some(user));
+                    v.busy = false;
+                    cx.notify();
+                });
+            }
+            Ok(None) => {
+                debug!("no session, show phone login");
+                let _ = view.update(cx, |v, cx| {
+                    v.phase.restore(None);
+                    v.busy = false;
+                    cx.notify();
+                });
+            }
+            Err(e) => {
+                error!("query login state failed: {e}");
+                let _ = view.update(cx, |v, cx| {
+                    v.phase.restore(None);
+                    v.busy = false;
+                    cx.notify();
+                });
+                notify_error(window, cx, "查询登录状态失败", &e);
+            }
+        },
+    );
 }
 
 impl Render for UserView {

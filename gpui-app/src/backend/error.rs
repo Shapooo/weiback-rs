@@ -6,8 +6,6 @@
 
 use std::fmt;
 
-pub type BackendResult<T> = Result<T, BackendError>;
-
 #[derive(Debug)]
 pub enum BackendError {
     /// 通道关闭：actor 已退出（应用正在退出，或初始化失败）。

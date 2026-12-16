@@ -10,9 +10,9 @@ use tracing::{debug, error};
 use super::state::CollectedFilters;
 use super::{ExplorerView, POSTS_PER_PAGE};
 use crate::acl::CardData;
-use crate::backend::{BackendClient, QueryPosts};
+use crate::backend::QueryPosts;
 use crate::components::post_card::{CardCallbacks, OnDeleted, OnImage, OnPreview, PostCardView};
-use crate::ui_bridge::notify_error;
+use crate::ui_bridge::{notify_error, spawn_call};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
 const MAX_CARD_IMAGES: usize = 3;
@@ -26,76 +26,72 @@ pub(crate) fn execute_query(
     window_handle: gpui_kit::AnyWindowHandle,
     cx: &mut App,
 ) {
-    let client: BackendClient = cx.read_global(|c: &BackendClient, _| c.clone());
     view.update(cx, |v, cx| {
         v.busy = true;
         cx.notify();
     });
-    let done = view.clone();
-    let wh = window_handle;
-    cx.spawn(async move |cx| {
-        debug!("query posts: user={:?} page={page}", filters.user_id);
-        let query = filters.to_query(page, POSTS_PER_PAGE);
-        let result = client.call(QueryPosts { query }).await;
-        cx.update(|cx| {
-            let _ = wh.update(cx, |_, window, cx| match result {
-                Ok(paged) => {
-                    let total_pages =
-                        (paged.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32;
-                    if page > total_pages && paged.total_items > 0 {
-                        debug!("page {page} out of range, retry at {total_pages}");
-                        execute_query(done.clone(), filters.clone(), total_pages, wh, cx);
-                        return;
-                    }
-                    let refresh_view = done.clone();
-                    let on_deleted: OnDeleted = Rc::new(move |_card, wh, cx| {
-                        ExplorerView::refresh_current(&refresh_view, wh, cx);
-                    });
-                    let img_view = done.clone();
-                    let on_image: OnImage = Rc::new(move |image, wh, cx| {
-                        ExplorerView::open_lightbox(&img_view, image, wh, cx);
-                    });
-                    let pv_view = done.clone();
-                    let on_preview: OnPreview = Rc::new(move |card, wh, cx| {
-                        ExplorerView::open_preview(&pv_view, card, wh, cx);
-                    });
-                    done.update(cx, |v, cx| {
-                        v.total_items = paged.total_items;
-                        v.page = page;
-                        v.queried = true;
-                        v.busy = false;
-                        v.cards = paged
-                            .posts
-                            .into_iter()
-                            .map(|info| {
-                                cx.new(|cx| {
-                                    PostCardView::assembled(
-                                        CardData::from_info(&info),
-                                        MAX_CARD_IMAGES,
-                                        false,
-                                        CardCallbacks {
-                                            on_deleted: Some(on_deleted.clone()),
-                                            on_image: Some(on_image.clone()),
-                                            on_preview: Some(on_preview.clone()),
-                                        },
-                                        cx,
-                                    )
-                                })
+    debug!("query posts: user={:?} page={page}", filters.user_id);
+    let done = view;
+    let query = filters.to_query(page, POSTS_PER_PAGE);
+    spawn_call(
+        window_handle,
+        cx,
+        QueryPosts { query },
+        move |window, cx, result| match result {
+            Ok(paged) => {
+                let total_pages = (paged.total_items.div_ceil(POSTS_PER_PAGE as u64).max(1)) as u32;
+                if page > total_pages && paged.total_items > 0 {
+                    debug!("page {page} out of range, retry at {total_pages}");
+                    execute_query(done, filters, total_pages, window_handle, cx);
+                    return;
+                }
+                let refresh_view = done.clone();
+                let on_deleted: OnDeleted = Rc::new(move |_card, wh, cx| {
+                    ExplorerView::refresh_current(&refresh_view, wh, cx);
+                });
+                let img_view = done.clone();
+                let on_image: OnImage = Rc::new(move |image, wh, cx| {
+                    ExplorerView::open_lightbox(&img_view, image, wh, cx);
+                });
+                let pv_view = done.clone();
+                let on_preview: OnPreview = Rc::new(move |card, wh, cx| {
+                    ExplorerView::open_preview(&pv_view, card, wh, cx);
+                });
+                done.update(cx, |v, cx| {
+                    v.total_items = paged.total_items;
+                    v.page = page;
+                    v.queried = true;
+                    v.busy = false;
+                    v.cards = paged
+                        .posts
+                        .into_iter()
+                        .map(|info| {
+                            cx.new(|cx| {
+                                PostCardView::assembled(
+                                    CardData::from_info(&info),
+                                    MAX_CARD_IMAGES,
+                                    false,
+                                    CardCallbacks {
+                                        on_deleted: Some(on_deleted.clone()),
+                                        on_image: Some(on_image.clone()),
+                                        on_preview: Some(on_preview.clone()),
+                                    },
+                                    cx,
+                                )
                             })
-                            .collect();
-                        cx.notify();
-                    });
-                }
-                Err(e) => {
-                    done.update(cx, |v, cx| {
-                        v.busy = false;
-                        cx.notify();
-                    });
-                    error!("query posts failed: {e}");
-                    notify_error(window, cx, "查询失败", &e);
-                }
-            });
-        });
-    })
-    .detach();
+                        })
+                        .collect();
+                    cx.notify();
+                });
+            }
+            Err(e) => {
+                done.update(cx, |v, cx| {
+                    v.busy = false;
+                    cx.notify();
+                });
+                error!("query posts failed: {e}");
+                notify_error(window, cx, "查询失败", &e);
+            }
+        },
+    );
 }

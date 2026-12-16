@@ -1,4 +1,4 @@
-//! 单卡后端动作 + 点击冒泡边界契约。
+//! 卡片内点击的冒泡边界契约。
 //!
 //! # 冒泡边界（必读）
 //!
@@ -14,9 +14,6 @@
 //! `stop_propagation` 只应出现在本函数体内）。
 
 use gpui_kit::*;
-use weiback::core::task::DeletePostOptions;
-
-use crate::backend::{BackendClient, BackendResult, DeletePost, RebackupPost};
 
 /// 把点击 handler 包成“边界内截停”版本：先 `stop_propagation` 再执行业务。
 /// 卡片内（按钮 / 缩略图 / 确认行）一切 `on_click` 都必须经此包装，
@@ -30,14 +27,4 @@ where
         cx.stop_propagation();
         f(event, window, cx);
     }
-}
-
-/// 单帖重备份入队（纯后端动作；通知与编排由调用方负责）。
-pub async fn rebackup_post(client: &BackendClient, id: i64) -> BackendResult<()> {
-    client.call(RebackupPost::new(id)).await
-}
-
-/// 删除单帖（纯后端动作；状态复位与通知由调用方负责）。
-pub async fn delete_post(client: &BackendClient, options: DeletePostOptions) -> BackendResult<()> {
-    client.call(DeletePost { options }).await
 }

@@ -18,7 +18,6 @@ mod op;
 
 pub use actor::init_backend;
 pub use client::BackendClient;
-pub use error::BackendResult;
 pub use event::{BackendEvent, BackendStatus};
 // 下面三个是公共 API 的一部分，但当前 UI 只"用"不"命名"：
 // `BackendError` 由 `notify_*` 直接 Display、`BackendOp` 只出现在泛型约束里、
