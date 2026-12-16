@@ -2,6 +2,7 @@
 //!
 //! 纯逻辑，无渲染；通过 `Entity<ExplorerView>` 写回，与 `mod.rs` 的渲染分离。
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::{AppContext as _, *};
@@ -13,6 +14,7 @@ use crate::acl::CardData;
 use crate::backend::QueryPosts;
 use crate::components::post_card::{CardCallbacks, OnDeleted, OnImage, OnPreview, PostCardView};
 use crate::ui_bridge::{notify_error, spawn_call};
+use weiback::core::task::{ExportJobOptions, ExportOutputConfig};
 
 /// 卡片内最多 3 张缩略图（与 Tauri 版一致）。
 const MAX_CARD_IMAGES: usize = 3;
@@ -94,4 +96,37 @@ pub(crate) fn execute_query(
             }
         },
     );
+}
+
+/// 导出 HTML 任务参数：目录 + 时间戳生成任务名，查询取全量（批量）查询。
+pub(crate) fn export_job(dir: PathBuf, now: u64, filters: &CollectedFilters) -> ExportJobOptions {
+    ExportJobOptions {
+        query: filters.to_batch_query(),
+        output: ExportOutputConfig {
+            task_name: format!("weiback_export_{now}"),
+            export_dir: dir,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // 精确导入：`use super::*` 会把 gpui 的 `test` 宏带进来，覆盖 `#[test]`。
+    use super::{CollectedFilters, export_job};
+    use std::path::PathBuf;
+
+    #[test]
+    fn export_job_uses_dir_stamp_and_full_query() {
+        let filters = CollectedFilters {
+            user_id: Some(7),
+            ..CollectedFilters::default()
+        };
+        let job = export_job(PathBuf::from("/tmp/out"), 1_700_000_000, &filters);
+        assert_eq!(job.output.task_name, "weiback_export_1700000000");
+        assert_eq!(job.output.export_dir, PathBuf::from("/tmp/out"));
+        // 批量查询：第 1 页、全量页长。
+        assert_eq!(job.query.page, 1);
+        assert!(job.query.posts_per_page > 1000);
+        assert_eq!(job.query.user_id, Some(7));
+    }
 }

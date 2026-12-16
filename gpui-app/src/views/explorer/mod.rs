@@ -15,7 +15,7 @@ mod ops;
 mod render;
 mod state;
 
-use ops::execute_query;
+use ops::{execute_query, export_job};
 use state::CollectedFilters;
 
 use gpui_kit::component::calendar::Date;
@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 use weiback::core::TaskRequest;
-use weiback::core::task::{AttachedImage, ExportJobOptions, ExportOutputConfig, SearchTerm};
+use weiback::core::task::{AttachedImage, SearchTerm};
 
 use crate::components::lightbox::LightboxView;
 use crate::components::post_card::{
@@ -408,13 +408,7 @@ impl ExplorerView {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
-            let options = ExportJobOptions {
-                query: filters.to_batch_query(),
-                output: ExportOutputConfig {
-                    task_name: format!("weiback_export_{now}"),
-                    export_dir: dir,
-                },
-            };
+            let options = export_job(dir, now, &filters);
             cx.update(|cx| {
                 submit_task_action(
                     &view,
