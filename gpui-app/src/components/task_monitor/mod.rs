@@ -12,7 +12,7 @@
 //! - 本文件只做模块组织与再导出。
 //!
 //! 消费方：
-//! - 状态栏（`WeibackApp::render_status_bar`）：中央进度环 + 右侧计数；
+//! - 状态栏（`components/status_bar.rs`）：中央进度环 + 右侧计数；
 //! - 侧边栏 footer（`render_sidebar`）：下载列表 Status 风 `Marker` 行；
 //! - 各页 [`is_busy`](TaskMonitor::is_busy) 禁按钮，关闭拦截 [`has_pending`](TaskMonitor::has_pending)。
 

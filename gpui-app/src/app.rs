@@ -8,15 +8,13 @@
 use std::rc::Rc;
 
 use gpui_kit::component::sidebar::SidebarToggleButton;
-use gpui_kit::component::status_bar::StatusBar;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex};
 use gpui_kit::*;
-use gpui_kit_assets::IconName;
 use tracing::debug;
 
-use crate::backend::BackendStatus;
 use crate::components::sidebar::{OnNav, SidebarModel, render_sidebar};
-use crate::components::task_monitor::{TaskMonitor, render_task_center, render_task_right};
+use crate::components::status_bar::render_status_bar;
+use crate::components::task_monitor::TaskMonitor;
 use crate::nav::NavPage;
 use crate::views::about::AboutView;
 use crate::views::explorer::ExplorerView;
@@ -76,7 +74,18 @@ impl WeibackApp {
         if self.current != page {
             self.current = page;
             debug!("navigate to {} ({:?})", page.heading(), page);
-            if page == NavPage::Explorer {
+            self.on_enter(page, cx);
+            cx.notify();
+        }
+    }
+
+    /// 进页重查策略。留在组合根而非 `nav.rs` / `PageMeta`：它要认识所有页面的
+    /// 具体 `Entity` 类型与 `App`（`nav.rs` 是零依赖叶子，`PageMeta` 只放静态
+    /// 元数据）；统一 `on_enter` trait / 回调表属于明确不做（见 `docs/ai/non-goals.md`）。
+    /// 用穷举 `match`：新增页面时编译器强制确认进页行为。
+    fn on_enter(&mut self, page: NavPage, cx: &mut Context<Self>) {
+        match page {
+            NavPage::Explorer => {
                 // GPUI 视图常驻内存，构造时不再自动查询：首次进内容浏览页才查
                 // 第 1 页，避免启动即在后台拉起整页图片（查询 → 建卡 →
                 // `AsyncImage::new` 起拉取）造成卡顿。
@@ -84,18 +93,18 @@ impl WeibackApp {
                 let view = self.explorer.clone();
                 ExplorerView::ensure_first_query(&view, handle, cx);
             }
-            if page == NavPage::Failures {
+            NavPage::Failures => {
                 // 常驻视图不会重建：进页重查一次，任务/外部改动都能看到。
                 self.failures.update(cx, |v, cx| v.reload(cx));
             }
-            if page == NavPage::User {
+            NavPage::User => {
                 // GPUI 视图常驻内存，切换显示不会重建：进用户页主动重查，
                 // 对标 Tauri 版 `User.tsx` 进页 `checkLoginState`。
                 // 设置页不重载，避免丢弃用户未保存的编辑。
                 let handle = self.window_handle;
                 self.user.update(cx, |v, cx| v.refresh(handle, cx));
             }
-            cx.notify();
+            NavPage::OnlineBackup | NavPage::Manage | NavPage::Settings | NavPage::About => {}
         }
     }
 
@@ -113,45 +122,6 @@ impl WeibackApp {
             NavPage::User => self.user.clone().into_any_element(),
             NavPage::Settings => self.settings.clone().into_any_element(),
             NavPage::About => self.about.clone().into_any_element(),
-        }
-    }
-
-    /// 底部窄状态栏（对标 story StatusBar Application 节）：
-    /// 左 = 后端状态，中 = 任务进度环 + 描述，右 = 计数 / 下载概要；常驻不断行。
-    fn render_status_bar(&self, cx: &App) -> impl IntoElement {
-        let monitor = self.monitor.read(cx);
-        let mut bar = StatusBar::new()
-            .w_full()
-            .left(self.render_backend_state(cx));
-        if let Some(center) = render_task_center(monitor) {
-            bar = bar.child(center);
-        }
-        if let Some(right) = render_task_right(monitor) {
-            bar = bar.right(right);
-        }
-        bar.into_any_element()
-    }
-
-    /// 状态栏左侧：后端连接状态（Application 节的 Connected 位）。
-    fn render_backend_state(&self, cx: &App) -> AnyElement {
-        let row = h_flex().items_center().gap_1();
-        match self.monitor.read(cx).backend_status() {
-            BackendStatus::Running => row
-                .child(Icon::new(IconName::Check).xsmall())
-                .child("已连接")
-                .into_any_element(),
-            // actor 捕获到 panic：请求已失败，进程还活着。诚实提示需重启，
-            // 而不是继续显示"已连接"。
-            BackendStatus::Crashed => row
-                .text_color(cx.theme().danger)
-                .child(Icon::new(IconName::TriangleAlert).xsmall())
-                .child("后端异常（需重启）")
-                .into_any_element(),
-            BackendStatus::Error { .. } => row
-                .text_color(cx.theme().danger)
-                .child(Icon::new(IconName::TriangleAlert).xsmall())
-                .child("后端异常")
-                .into_any_element(),
         }
     }
 }
@@ -196,7 +166,7 @@ impl Render for WeibackApp {
                             .child(div().text_xl().font_bold().child(current.heading())),
                     )
                     .child(div().flex_1().min_h_0().child(self.page_content(current)))
-                    .child(self.render_status_bar(cx)),
+                    .child(render_status_bar(self.monitor.read(cx), cx)),
             )
     }
 }

@@ -51,6 +51,8 @@ backend/              传输层（见 backend.md）
 ## 组件拆分
 
 - `components/` 只保留视觉组件与组件的纯展示模型；图片管线与缓存不在其中（见 `media/`）。
+- `components/status_bar.rs`：底部状态栏外壳（后端三态 + 任务进度 + 计数/下载概要），
+  接收 `&TaskMonitor` 渲染，不 import `crate::app`。
 - `components/task_monitor/`：`state.rs` 纯状态与快照差分/节流/淡出（无 gpui 依赖，含单测）、
   `render.rs` 渲染函数（接 `&TaskMonitor`，状态栏中央/右侧与侧边栏下载列表调用）、
   `mod.rs` 只做模块组织与再导出（`TaskMonitor` 本体不挂渲染方法）。
@@ -63,8 +65,9 @@ backend/              传输层（见 backend.md）
   它只管状态与展示，**不负责调度**——调度在 `weiback` 的 `TaskManager` 与 backend actor。
   渲染是自由函数（`task_monitor::render_*`），状态由 `TaskMonitor` 自身方法维护。
 - 没有 router：`WeibackApp.current: NavPage`。
-- 视图常驻内存、切换不重建 → **进页要主动重查**，都在 `app.rs::navigate`：
-  explorer 首次查询、failures reload、user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
+- 视图常驻内存、切换不重建 → **进页要主动重查**，都在 `app.rs::navigate`
+  （经私有 `on_enter` 穷举 `match` 分发）：explorer 首次查询、failures reload、
+  user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
 - 通知统一走 `ui_bridge::{notify_error, notify_success, notify_info, notify_error_sticky}`；
   任务失败与媒体失败用 sticky（需用户手动关），其余自动消失。
 

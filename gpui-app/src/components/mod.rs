@@ -4,6 +4,7 @@ pub mod logo;
 pub mod post_card;
 pub mod rich_text;
 pub mod sidebar;
+pub mod status_bar;
 pub mod task_monitor;
 pub mod ui;
 pub mod user_avatar;
