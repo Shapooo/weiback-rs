@@ -1,7 +1,7 @@
 //! 异步图片 Entity：显式三态机（加载中 / 成图 / 失败）+ 占位/成图两种渲染。
 //!
-//! 本模块与 [`crate::components::image_loader`]（去重 + 分发中枢）、
-//! [`crate::components::image_cache`]（内存 LRU）、[`crate::components::thumb_disk`]
+//! 本模块与 [`crate::media::image_loader`]（去重 + 分发中枢）、
+//! [`crate::media::image_cache`]（内存 LRU）、[`crate::media::thumb_disk`]
 //! （磁盘缓存）共同构成图片管线，内部互引，对外只暴露本 crate 的渲染接口。
 //!
 //! 本模块只负责：按需发起拉取、持有状态、渲染。**不认识任何页面或卡片**：
@@ -18,12 +18,12 @@ use std::sync::Arc;
 use gpui_kit::{AppContext as _, *};
 
 use crate::backend::BackendClient;
-use crate::components::image_cache::CachedImage;
-use crate::components::image_loader::{
+use crate::components::rich_text::EMOJI_PX;
+use crate::media::image_cache::CachedImage;
+use crate::media::image_loader::{
     ImageLoadObserver, THUMB_EDGE_AVATAR, THUMB_EDGE_CONTENT, fetch_bytes, finish_full,
     finish_thumb, load_thumb, lookup_full, lookup_thumb, subscribe_full, subscribe_thumb,
 };
-use crate::components::rich_text::EMOJI_PX;
 
 /// 卡片内缩略图边长（显示尺寸，与 Tauri 版一致）。
 pub const THUMB_PX: f32 = 70.0;

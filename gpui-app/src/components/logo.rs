@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::*;
 
-use crate::components::image_loader::kit_format;
+use crate::media::image_loader::kit_format;
 
 const LOGO_BYTES: &[u8] = include_bytes!("../../assets/icons/icon.png");
 /// 固定纹理 id：单字节产物，无需稳定 id（见 `image_loader::stable_image_id`）。

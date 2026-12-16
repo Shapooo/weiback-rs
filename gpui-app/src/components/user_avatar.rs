@@ -1,7 +1,7 @@
 //! 独立用户头像：按用户自动加载头像图，尺寸与主页跳转可选。
 //!
-//! 与帖子卡片头像共用缩略图管线与缓存（[`crate::components::image_loader`] +
-//! [`crate::components::image_cache`]，档位 `THUMB_EDGE_AVATAR`）；无所属卡片，
+//! 与帖子卡片头像共用缩略图管线与缓存（[`crate::media::image_loader`] +
+//! [`crate::media::image_cache`]，档位 `THUMB_EDGE_AVATAR`）；无所属卡片，
 //! 完成时直接通知本 entity（对标灯箱单图）。加载失败或本地无头像时回退用户名
 //! 首字母（与卡片旧行为一致）。
 //!

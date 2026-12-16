@@ -19,7 +19,7 @@ use weiback::core::task::ResolutionPolicy;
 
 use super::ops;
 use super::{BusySlot, ManageView};
-use crate::components::thumb_disk::format_bytes;
+use crate::media::thumb_disk::format_bytes;
 use crate::views::common::is_wide;
 
 /// 卡片静态配置（一眼看到的全部：标题 + 按钮 + `?` 说明 + 确认框入口；

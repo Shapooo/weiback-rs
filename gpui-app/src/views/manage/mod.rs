@@ -14,7 +14,7 @@ mod render;
 use gpui_kit::{App, Context, Entity, Subscription};
 
 use crate::components::task_monitor::TaskMonitor;
-use crate::components::thumb_disk::{self, ThumbStats};
+use crate::media::thumb_disk::{self, ThumbStats};
 
 /// 哪张卡片的任务在跑；`Some` 即全局忙（后端单任务互斥；缩略图清理是本地
 /// 瞬时 IO，不占后端任务槽，但复用同一忙标记禁用自己的按钮）。

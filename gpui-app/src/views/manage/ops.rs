@@ -8,7 +8,7 @@ use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
 use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
 
 use super::{BusySlot, ManageView};
-use crate::components::thumb_disk::{self, format_bytes};
+use crate::media::thumb_disk::{self, format_bytes};
 use crate::ui_bridge::{notify_error, notify_success, submit_task_action};
 
 /// 重复图片清理：按所选清晰度策略。

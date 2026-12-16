@@ -4,6 +4,7 @@ mod backend;
 mod close_guard;
 mod components;
 mod config;
+mod media;
 mod nav;
 mod prefs;
 mod runtime;

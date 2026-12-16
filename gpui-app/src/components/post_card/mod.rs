@@ -40,9 +40,9 @@ use gpui_kit_assets::IconName;
 use weiback::core::task::AttachedImage;
 
 use crate::acl::{CardData, LinkInfo};
-use crate::components::image_loader::ImageLoadObserver;
 use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
+use crate::media::image_loader::ImageLoadObserver;
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
