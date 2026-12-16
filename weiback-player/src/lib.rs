@@ -9,8 +9,9 @@
 //!
 //! # 契约边界（改实现之前先读这段）
 //!
-//! 调用方只认 `Player` / `Poll` / `Frame` / `VideoInfo` / `SourceOptions` /
-//! `Failure` 这几个类型，**不认底下是谁在解码、帧从哪来、时间戳怎么排**。
+//! 调用方只认 `Player` / `PlayerState` / `Poll` / `Frame` / `VideoInfo` /
+//! `SourceOptions` / `Failure` / `FailureKind` 这几个类型，**不认底下是谁在解码、
+//! 帧从哪来、时间戳怎么排**。
 //! 因此：
 //!
 //! - 节拍（什么时候显示下一帧）归内核，UI 只负责“睡到点、醒来问一声”。

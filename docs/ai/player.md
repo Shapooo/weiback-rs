@@ -4,13 +4,14 @@
 > 不用读当：只改图片浏览或普通视频封面。
 > 涉及文件：`weiback-player/src/*`、`gpui-app/src/components/{video_player,lightbox}.rs`、
 > `weiback/src/core/post_processer.rs`
-> 最后核对：2026-12-13
+> 最后核对：2026-12-16
 > 深入：`weiback-player/NOTES.md`（决策 D1–D13、踩坑 K1–K15，只在需要时读，别预读）
 
 ## 分工
 
 - `weiback-player`：把文件变成"按节拍可取的一帧帧 RGBA"。**不依赖 gpui、不依赖 tokio**。
-  对外只认 `Player` / `Poll` / `Frame` / `VideoInfo` / `SourceOptions` / `Failure`。
+  对外只认 `Player` / `PlayerState` / `Poll` / `Frame` / `VideoInfo` / `SourceOptions` /
+  `Failure` / `FailureKind`。
 - 节拍归内核（`Player::tick` / `next_deadline`），UI 只"睡到点、醒来问一声"；
   **暂停 = 不再 tick**（背压天然实现暂停，不需要控制指令）。
 - `video_player.rs` 必须是**真 view**（`impl Render`）、被灯箱 `.child(player)` 插入，

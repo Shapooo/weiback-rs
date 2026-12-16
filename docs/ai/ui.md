@@ -52,7 +52,8 @@ backend/              传输层（见 backend.md）
 
 - `components/` 只保留视觉组件与组件的纯展示模型；图片管线与缓存不在其中（见 `media/`）。
 - `components/status_bar.rs`：底部状态栏外壳（后端三态 + 任务进度 + 计数/下载概要），
-  接收 `&TaskMonitor` 渲染，不 import `crate::app`。
+  接收 `&TaskMonitor` 渲染，不 import `crate::app`。外壳拼装归 `components/`（与 `sidebar.rs`
+  对称），`task_monitor/render.rs` 只管自身状态片段。
 - `components/task_monitor/`：`state.rs` 纯状态与快照差分/节流/淡出（无 gpui 依赖，含单测）、
   `render.rs` 渲染函数（接 `&TaskMonitor`，状态栏中央/右侧与侧边栏下载列表调用）、
   `mod.rs` 只做模块组织与再导出（`TaskMonitor` 本体不挂渲染方法）。
@@ -66,8 +67,8 @@ backend/              传输层（见 backend.md）
   渲染是自由函数（`task_monitor::render_*`），状态由 `TaskMonitor` 自身方法维护。
 - 没有 router：`WeibackApp.current: NavPage`。
 - 视图常驻内存、切换不重建 → **进页要主动重查**，都在 `app.rs::navigate`
-  （经私有 `on_enter` 穷举 `match` 分发）：explorer 首次查询、failures reload、
-  user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
+  （经私有 `on_enter` 穷举 `match` 分发，不写 `_ => {}`，新增页面时编译器强制确认进页行为）：
+  explorer 首次查询、failures reload、user refresh。设置页故意不重载（避免丢弃未保存的编辑）。
 - 通知统一走 `ui_bridge::{notify_error, notify_success, notify_info, notify_error_sticky}`；
   任务失败与媒体失败用 sticky（需用户手动关），其余自动消失。
 
@@ -96,6 +97,8 @@ backend/              传输层（见 backend.md）
 
 - 列表滚动：`ScrollableElement`（`.overflow_y_scrollbar().id(..)`）；`ScrollbarMode::Scrolling` 在 `main.rs` 设。
 - 内容浏览是**近似**瀑布流：等分列 + 轮转分配（flex-wrap 会让同行等高）。真 masonry 要手写列。
+  列数计算是纯函数 `explorer::state::column_count(viewport_w, card_count)`：只收数值，不接
+  `&Window`，`render` 传 `window.viewport_size().width`。
 - 表单控件：kit `Select` 用 `SelectState::new(vec, Some(IndexPath::default().row(i)))`，
   再 `subscribe_in` 收 `SelectEvent::Confirm`。
 

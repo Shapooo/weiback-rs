@@ -3,7 +3,7 @@
 > 读这篇当：新增/修改后端操作、调超时、改错误文案、动 actor 或事件泵。
 > 不用读当：只改页面渲染（去 `ui.md`）；只改 `weiback` 内部（去 `core.md`）。
 > 涉及文件：`backend/{mod,op,client,actor,event,error}.rs`、`ui_bridge.rs`
-> 最后核对：2026-12-15
+> 最后核对：2026-12-16
 
 ## 一条规则：UI 不认识 `Core`
 
@@ -68,8 +68,8 @@ blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程—
   丢事件会让进度条停在半路。
 - 事件泵在 `ui_bridge.rs`（前台、拿得到 `Window`）。`backend/` 里不许出现 `Window`/`Notification`。
 - 观测（debug 级，供决定是否把 `QueryPosts` 也搬出去）：actor 每 64 条串行操作或退出时输出
-  一次排队时长分布（`<10ms` / `<100ms` / `<1s` / `>=1s`），并在每次 `QueryPosts` 时输出上一页
-  发出的 blob 请求数。
+  一次排队时长分布（`<10ms` / `<100ms` / `<1s` / `>=1s`），并在后续 `QueryPosts` 或退出时
+  报告上一轮发出的 blob 请求数。
 
 ## 错误与文案
 
@@ -86,6 +86,8 @@ blob 超时只放弃 future，不回收 `tokio::fs` 底下的 blocking 线程—
 `spawn_call(wh, cx, op, on_result)` 只负责取 `BackendClient`、spawn、回前台分发 `Result<O::Output, BackendError>`；
 长任务走 `submit_task_action(view, wh, cx, request, set_busy, clear_busy)`，统一置忙/清忙与成功/失败通知，
 文案由纯函数 `task_success_message` / `task_failure_title` 按 `TaskRequest` 推导（加任务变体时同步改这两处）。
+**不强行套用**：自带并发/时序管线的模块保留自己的 `cx.spawn`——`media::image_loader`（在途去重 + 批量分发）、
+`lightbox`（取路径后接后台解码）、`user_selector`（防抖 + 序号丢弃过期回包）；助手是给页面里普通的一次性调用用的。
 
 ## 配置不经 actor
 

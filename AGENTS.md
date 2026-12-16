@@ -86,7 +86,7 @@ weiback/src
 
 新增或改这些文档前，先看 [`docs/ai/README.md`](docs/ai/README.md) 的写作约定（头部模板、收录门槛）。
 
-**不要读**（历史，与当前代码不符）：`docs/ai/history/refactor-plan.md`、`aa.md`、`DOC_AUDIT.md`。
+**不要读**（历史，与当前代码不符）：`docs/ai/history/refactor-plan.md`。
 `weiback-player/NOTES.md` 只在改播放器时读；它的 §1 是已经修掉的历史现场。
 
 ## 外部依赖与发布

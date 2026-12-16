@@ -1,9 +1,9 @@
-# GPUI 事实（gpui-kit 0.13 / gpui 0.3.16）
+# GPUI 事实（gpui-kit 0.13 / gpui-pre 0.3.16）
 
 > 读这篇当：要写或改任何 GPUI 代码，尤其是"渲染不更新""显存只涨不降""类型对不上"。
 > 不用读当：只改 Rust 侧逻辑或文档。
-> 涉及文件：`gpui-app/src/**`；上游源码在 `ref/`
-> 最后核对：2026-12-13（gpui-kit 0.13 / gpui 0.3.16）
+> 涉及文件：`gpui-app/src/**`；上游源码是 cargo registry 里的 `gpui-kit-0.13.0`
+> 最后核对：2026-12-16（gpui-kit 0.13 / gpui-pre 0.3.16）
 
 ## 依赖
 
@@ -54,5 +54,6 @@
   从 `image::ImageFormat` **显式映射**（`media::image_loader::kit_format`），不要靠 `From`。
   `id` 必须稳定（本项目用 `blob_id + 字节长度 + full`），否则同图重解会多一份常驻纹理。
 - `AsyncApp::update` / `read_global` 直接返回值，不是 `Result`。
-- 找组件 API 先翻 `ref/gpui-kit/crates/story/...`（`Icon` 在 `gpui_kit::component::Icon`、
-  `IconName` 在 `gpui_kit_assets`、`with_size`/`.small()` 来自 `Sizable` 需 `use ... as _`）。
+- 找组件 API 看 gpui-kit 源码（`ref/gpui-kit/crates/story/...` 仅在本地有 checkout 时可用；
+  组件路径如 `gpui_kit::component::Icon`、`IconName` 在 `gpui_kit_assets`、
+  `with_size`/`.small()` 来自 `Sizable` 需 `use ... as _`）。
