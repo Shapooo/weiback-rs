@@ -1,9 +1,6 @@
-//! 全局数据维护页：4 张清理卡片，对标 Tauri 版 `DataManage.tsx`。
+//! 全局维护页的渲染：卡片规格表、卡片骨架与 5 个确认弹窗元素。
 //!
-//! 每张卡片只有标题（嵌在框线上） + 一个动作按钮（一眼看到重点）：长细节藏进 `?`
-//! 浮动说明（`Popover`），二次确认与选项收进 `Dialog`（经 `window.open_dialog`）。
-//! 提交长任务（回 `Ok` 即已入队，进度走全局事件泵），成功/失败经
-//! `Notification` 上屏；任一任务进行中时全部按钮禁用（后端同时只允许 1 个长任务）。
+//! 只读状态；任务参数、提交与缩略图清理动作在 `ops`，状态与生命周期在 `mod.rs`。
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
@@ -17,25 +14,13 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use weiback::core::task::{CleanupPicturesOptions, ResolutionPolicy};
-use weiback::core::{CleanupInvalidPostsOptions, TaskRequest};
+use weiback::core::TaskRequest;
+use weiback::core::task::ResolutionPolicy;
 
-use super::common::is_wide;
-use crate::ui_bridge::{notify_error, notify_success, submit_task_action};
-
-use crate::components::task_monitor::TaskMonitor;
-use crate::components::thumb_disk::{self, ThumbStats, format_bytes};
-
-/// 哪张卡片的任务在跑；`Some` 即全局忙（后端单任务互斥；缩略图清理是本地
-/// 瞬时 IO，不占后端任务槽，但复用同一忙标记禁用自己的按钮）。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BusySlot {
-    Pics,
-    Avatars,
-    Posts,
-    InvalidPics,
-    ThumbCache,
-}
+use super::ops;
+use super::{BusySlot, ManageView};
+use crate::components::thumb_disk::format_bytes;
+use crate::views::common::is_wide;
 
 /// 卡片静态配置（一眼看到的全部：标题 + 按钮 + `?` 说明 + 确认框入口；
 /// `status` 有值时在线框内按钮上方加一行状态，如缩略图缓存的实时统计）。
@@ -60,48 +45,7 @@ struct ConfirmSpec {
     slot: BusySlot,
 }
 
-pub struct ManageView {
-    monitor: Entity<TaskMonitor>,
-    busy: Option<BusySlot>,
-    /// 缩略图缓存统计（打开页面即异步统计，清理后刷新）。
-    thumb_stats: Option<ThumbStats>,
-    thumb_loading: bool,
-    _subs: Vec<Subscription>,
-}
-
 impl ManageView {
-    pub fn new(monitor: Entity<TaskMonitor>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self {
-            monitor: monitor.clone(),
-            busy: None,
-            thumb_stats: None,
-            thumb_loading: true,
-            _subs: Vec::new(),
-        };
-        this._subs
-            .push(cx.observe(&monitor, |_, _, cx| cx.notify()));
-        // 缩略图统计走 tokio 文件遍历，结果回填本 entity（与后端任务无关）。
-        let weak = cx.weak_entity();
-        cx.spawn(async move |_, cx| {
-            let stats = thumb_disk::stats().await;
-            cx.update(|cx| {
-                weak.update(cx, |v, cx| {
-                    v.thumb_stats = Some(stats);
-                    v.thumb_loading = false;
-                    cx.notify();
-                })
-                .ok();
-            });
-        })
-        .detach();
-        this
-    }
-
-    /// 本地忙（乐观）或全局有任务在跑。
-    fn any_busy(&self, cx: &App) -> bool {
-        self.busy.is_some() || self.monitor.read(cx).is_busy()
-    }
-
     fn busy_label(&self, slot: BusySlot, normal: &'static str) -> &'static str {
         if self.busy == Some(slot) {
             "任务进行中…"
@@ -124,7 +68,7 @@ impl ManageView {
     }
 
     /// 卡片通用骨架：标题嵌在框线上（fieldset 式，kit `GroupBox` 无此样式故手写，
-    /// 边框取同款 outline 参数），框内是可选状态行 + 一行动做（按钮 + `?`）。
+    /// 边框取同款 outline 参数），框内是可选状态行 + 一行动作（按钮 + `?`）。
     fn card(&self, spec: &CardSpec, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let wh = window.window_handle();
@@ -217,14 +161,7 @@ impl ManageView {
         button
             .on_click(move |_, window, cx: &mut App| {
                 window.close_dialog(cx);
-                submit_task_action(
-                    &view,
-                    wh,
-                    cx,
-                    request.clone(),
-                    move |v| v.busy = Some(slot),
-                    |v| v.busy = None,
-                );
+                ops::submit_task(&view, wh, cx, request.clone(), slot);
             })
             .into_any_element()
     }
@@ -262,9 +199,7 @@ impl ManageView {
                         },
                         &highest_view,
                         wh,
-                        TaskRequest::CleanupPictures(CleanupPicturesOptions {
-                            policy: ResolutionPolicy::Highest,
-                        }),
+                        ops::cleanup_pictures(ResolutionPolicy::Highest),
                     ),
                     Self::confirm_button(
                         ConfirmSpec {
@@ -275,9 +210,7 @@ impl ManageView {
                         },
                         &lowest_view,
                         wh,
-                        TaskRequest::CleanupPictures(CleanupPicturesOptions {
-                            policy: ResolutionPolicy::Lowest,
-                        }),
+                        ops::cleanup_pictures(ResolutionPolicy::Lowest),
                     ),
                 ]))
         });
@@ -318,7 +251,7 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        TaskRequest::CleanupOutdatedAvatars,
+                        ops::cleanup_outdated_avatars(),
                     )],
                 ))
         });
@@ -357,9 +290,7 @@ impl ManageView {
                         },
                         &standard_view,
                         wh,
-                        TaskRequest::CleanupInvalidPosts(CleanupInvalidPostsOptions {
-                            clean_retweeted_invalid: false,
-                        }),
+                        ops::cleanup_invalid_posts(false),
                     ),
                     Self::confirm_button(
                         ConfirmSpec {
@@ -370,16 +301,13 @@ impl ManageView {
                         },
                         &deep_view,
                         wh,
-                        TaskRequest::CleanupInvalidPosts(CleanupInvalidPostsOptions {
-                            clean_retweeted_invalid: true,
-                        }),
+                        ops::cleanup_invalid_posts(true),
                     ),
                 ]))
         });
     }
 
-    /// 缩略图缓存清理：按钮 → 确认框（展示实时统计）。本地瞬时 IO，
-    /// 不走后端 Actor，确认后直接删目录并刷新统计。闭包里只调它。
+    /// 缩略图缓存清理：按钮 → 确认框（展示实时统计）。确认后直接走 `ops` 清理。
     fn open_thumb_dialog(
         view: &Entity<Self>,
         wh: gpui_kit::AnyWindowHandle,
@@ -401,42 +329,12 @@ impl ManageView {
         let view = view.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let view = view.clone();
-            let done = view.clone();
             let confirm = Button::new("thumb-clear-confirm")
                 .danger()
                 .label("清空缓存")
                 .on_click(move |_, window, cx: &mut App| {
                     window.close_dialog(cx);
-                    view.update(cx, |v, cx| {
-                        v.busy = Some(BusySlot::ThumbCache);
-                        cx.notify();
-                    });
-                    let done = done.clone();
-                    cx.spawn(async move |cx| {
-                        let result = thumb_disk::clear().await;
-                        let stats = thumb_disk::stats().await;
-                        cx.update(|cx| {
-                            let _ = wh.update(cx, |_, window, cx| match &result {
-                                Ok(freed) => notify_success(
-                                    window,
-                                    cx,
-                                    format!(
-                                        "缩略图缓存已清空：{} 个文件，释放 {}",
-                                        freed.files,
-                                        format_bytes(freed.bytes)
-                                    ),
-                                ),
-                                Err(e) => notify_error(window, cx, "清理缩略图缓存失败", e),
-                            });
-                            done.update(cx, |v, cx| {
-                                v.busy = None;
-                                v.thumb_stats = Some(stats);
-                                v.thumb_loading = false;
-                                cx.notify();
-                            });
-                        });
-                    })
-                    .detach();
+                    ops::clear_thumb_cache(&view, wh, cx);
                 })
                 .into_any_element();
             dialog
@@ -485,7 +383,7 @@ impl ManageView {
                         },
                         &view,
                         wh,
-                        TaskRequest::CleanupInvalidPictures,
+                        ops::cleanup_invalid_pictures(),
                     )],
                 ))
         });
