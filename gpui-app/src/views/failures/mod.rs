@@ -19,6 +19,7 @@ use crate::backend::{ClearFailedMedia, ListFailedMedia};
 use crate::components::task_monitor::TaskMonitor;
 use crate::ui_bridge::{notify_error, notify_success, spawn_call, submit_task_action};
 
+mod model;
 mod render;
 
 pub struct FailuresView {
