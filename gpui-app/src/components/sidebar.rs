@@ -16,7 +16,7 @@ use gpui_kit::component::sidebar::{
 use gpui_kit::*;
 
 use crate::components::logo::logo;
-use crate::components::task_monitor::TaskMonitor;
+use crate::components::task_monitor::{TaskMonitor, render_sidebar_downloads};
 use crate::nav::{NavPage, PAGES};
 
 /// 侧边栏一帧所需的全部数据（由组合根组装）。
@@ -69,7 +69,7 @@ pub fn render_sidebar(model: SidebarModel, on_nav: OnNav, cx: &mut App) -> impl 
         })
         .child(SidebarGroup::new("导航").child(menu));
     // 下载列表回到左侧底部：窄栏下无位可排（进度见底部状态栏），直接不画。
-    if !collapsed && let Some(downloads) = model.monitor.read(cx).render_sidebar_downloads(cx) {
+    if !collapsed && let Some(downloads) = render_sidebar_downloads(model.monitor.read(cx), cx) {
         bar = bar.footer(SidebarFooter::new().child(downloads));
     }
     bar

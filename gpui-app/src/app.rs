@@ -16,7 +16,7 @@ use tracing::debug;
 
 use crate::backend::BackendStatus;
 use crate::components::sidebar::{OnNav, SidebarModel, render_sidebar};
-use crate::components::task_monitor::TaskMonitor;
+use crate::components::task_monitor::{TaskMonitor, render_task_center, render_task_right};
 use crate::nav::NavPage;
 use crate::views::about::AboutView;
 use crate::views::explorer::ExplorerView;
@@ -123,10 +123,10 @@ impl WeibackApp {
         let mut bar = StatusBar::new()
             .w_full()
             .left(self.render_backend_state(cx));
-        if let Some(center) = monitor.render_task_center() {
+        if let Some(center) = render_task_center(monitor) {
             bar = bar.child(center);
         }
-        if let Some(right) = monitor.render_task_right() {
+        if let Some(right) = render_task_right(monitor) {
             bar = bar.right(right);
         }
         bar.into_any_element()
