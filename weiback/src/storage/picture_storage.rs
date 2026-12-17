@@ -246,7 +246,7 @@ impl FileSystemPictureStorage {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use tempfile::tempdir;
 
     use sqlx::SqlitePool;

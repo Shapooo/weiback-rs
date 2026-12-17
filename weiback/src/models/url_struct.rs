@@ -51,7 +51,7 @@ impl Default for UrlType {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::{fs::read_to_string, path::Path};
 
     use serde_json::{Value, from_str, from_value, to_value};

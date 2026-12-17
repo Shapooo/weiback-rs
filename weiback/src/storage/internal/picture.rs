@@ -545,7 +545,7 @@ where
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use sqlx::sqlite::SqlitePool;
 
     use super::*;

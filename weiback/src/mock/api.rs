@@ -107,7 +107,7 @@ impl ProfileStatusesApi for MockApi {
 impl ApiClient for MockApi {}
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
 

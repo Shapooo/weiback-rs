@@ -23,6 +23,39 @@ pub use favorites::FavoritesApi;
 pub use profile_statuses::{ContainerType, ProfileStatusesApi};
 pub use statuses_show::StatusesShowApi;
 
+/// Shared support for `real_tests` (which are `#[ignore]`d and run manually).
+#[cfg(test)]
+pub(crate) mod real_test {
+    use std::path::Path;
+
+    use weibosdk_rs::session::Session;
+
+    /// Loads `session.json` from the crate root.
+    ///
+    /// Prints the skip reason and returns `None` when the file is missing or
+    /// unreadable, so manually-triggered real tests skip instead of panicking.
+    pub(crate) fn session() -> Option<Session> {
+        let session_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("session.json");
+        if !session_file.exists() {
+            println!(
+                "skipping real test: session file not found at {}",
+                session_file.display()
+            );
+            return None;
+        }
+        match Session::load(&session_file) {
+            Ok(session) => Some(session),
+            Err(e) => {
+                println!(
+                    "skipping real test: failed to load {}: {e}",
+                    session_file.display()
+                );
+                None
+            }
+        }
+    }
+}
+
 /// A trait that combines various Weibo API functionalities.
 ///
 /// Implementors of this trait can perform operations related to emoji updates,

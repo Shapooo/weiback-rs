@@ -51,7 +51,7 @@ impl<W: EmojiUpdateApi> EmojiMap<W> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::path::Path;
     use weibosdk_rs::mock::MockClient;

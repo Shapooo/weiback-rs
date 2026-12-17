@@ -371,7 +371,7 @@ fn post_and_retweeted(post: &Post) -> impl Iterator<Item = &Post> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
 
     /// 用 JSON 造 `PicInfoItem`：字段多且嵌套，手写结构体太啰嗦。

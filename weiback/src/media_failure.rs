@@ -443,7 +443,7 @@ impl MediaFailureRecorder for FileFailureRecorder {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::io::Write;
 
     use tempfile::TempDir;

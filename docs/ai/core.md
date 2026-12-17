@@ -4,7 +4,7 @@
 > 不用读当：只改 UI 或播放器；只改配置字段（去 `data.md`）。
 > 涉及文件：`weiback/src/{core,builder}.rs`、`core/{task,task_manager,task_handler,post_processer}.rs`、
 > `storage.rs`、`media_downloader.rs`、`image_validator.rs`
-> 最后核对：2026-12-15
+> 最后核对：2026-12-17
 
 ## 装配
 
@@ -49,5 +49,7 @@
 
 ## 测试
 
-`local_tests` 模块 = 不需要网络/登录；`real_tests` = 需要 `session.json`，缺失时静默跳过。
-`cargo test -p weiback local_` 靠模块路径过滤，跑的就是前者。
+`#[cfg(test)] mod tests` 是离线单测（不需要网络/登录），`cargo test -p weiback` 默认全跑。
+`real_tests` 需要真实会话（`weiback/session.json`），全部 `#[ignore]`，只人工单线程执行：
+`cargo test -p weiback real_tests -- --ignored --test-threads=1`；会话缺失时由
+`api::real_test::session()` 打印跳过原因并返回，不 panic。

@@ -17,7 +17,8 @@ WeiBack-rs 是一个备份微博（Weibo）数据的桌面应用。Rust workspac
 ```bash
 cargo fmt --all
 cargo check -p gpui-app
-cargo test -p weiback local_        # local_tests:: 过滤；real_tests 需真实登录，缺失时自动跳过
+cargo test -p weiback              # 离线测试全跑；real_tests 已 #[ignore]，默认跳过
+cargo test -p weiback real_tests -- --ignored --test-threads=1   # 真实登录，需 weiback/session.json，人工执行
 cargo test -p weiback-player        # 集成测试缺 ffmpeg 二进制时自动跳过
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p gpui-app

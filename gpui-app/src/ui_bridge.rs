@@ -309,7 +309,7 @@ pub fn notify_info(window: &mut Window, cx: &mut App, message: impl std::fmt::Di
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     // 精确导入：`use super::*` 会把 gpui 的 `test` 宏带进来，覆盖 `#[test]`。
     use std::path::PathBuf;
 

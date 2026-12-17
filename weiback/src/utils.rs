@@ -468,7 +468,7 @@ pub fn extract_inline_pic_ids(post: &Post) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::path::Path;
 

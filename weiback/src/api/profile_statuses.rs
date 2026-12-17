@@ -141,7 +141,7 @@ impl<C: HttpClient> ProfileStatusesApi for ApiClientImpl<C> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::path::Path;
 
     use super::*;
@@ -175,19 +175,20 @@ mod local_tests {
 #[cfg(test)]
 mod real_tests {
     use super::*;
-    use weibosdk_rs::{ApiClient as SdkApiClient, http_client, session::Session};
+    use weibosdk_rs::{ApiClient as SdkApiClient, http_client};
 
     #[tokio::test]
+    #[ignore = "requires real Weibo session (session.json); run manually"]
     async fn test_real_profile_statuses() {
-        let session_file = "session.json";
-        if let Ok(session) = Session::load(session_file) {
-            let client = http_client::Client::new().unwrap();
-            let weibo_api = ApiClientImpl::new(SdkApiClient::from_session(client, session));
-            let posts = weibo_api
-                .profile_statuses(1401527553, 1, Default::default(), 20)
-                .await
-                .unwrap();
-            assert!(!posts.is_empty());
-        }
+        let Some(session) = crate::api::real_test::session() else {
+            return;
+        };
+        let client = http_client::Client::new().unwrap();
+        let weibo_api = ApiClientImpl::new(SdkApiClient::from_session(client, session));
+        let posts = weibo_api
+            .profile_statuses(1401527553, 1, Default::default(), 20)
+            .await
+            .unwrap();
+        assert!(!posts.is_empty());
     }
 }

@@ -205,7 +205,7 @@ impl<E: EmojiUpdateApi, S: Storage> HTMLGenerator<E, S> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::path::Path;
 
     use weibosdk_rs::mock::MockClient;

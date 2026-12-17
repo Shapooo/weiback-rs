@@ -380,7 +380,7 @@ impl DownloaderWorker {
 use tokio::task::JoinHandle;
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},

@@ -210,7 +210,7 @@ where
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use crate::storage::database::create_db_pool_with_url;
     use sqlx::SqlitePool;

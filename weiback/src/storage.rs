@@ -825,7 +825,7 @@ impl Storage for StorageImpl {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::{
         collections::{HashMap, HashSet},
         path::Path,

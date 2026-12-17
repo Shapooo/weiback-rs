@@ -116,7 +116,7 @@ pub enum Orientation {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::{fs::read_to_string, path::Path};
 

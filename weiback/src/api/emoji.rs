@@ -163,7 +163,7 @@ impl<C: HttpClient> ApiClientImpl<C> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::path::Path;
 
@@ -201,16 +201,16 @@ mod local_tests {
 
 #[cfg(test)]
 mod real_tests {
-    use std::path::Path;
-
-    use weibosdk_rs::{ApiClient as SdkApiClient, http_client, session::Session};
+    use weibosdk_rs::{ApiClient as SdkApiClient, http_client};
 
     use super::*;
 
     #[tokio::test]
+    #[ignore = "requires real Weibo session (session.json); run manually"]
     async fn test_real_emoji_update() {
-        let session_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("session.json");
-        let session = Session::load(session_file).unwrap();
+        let Some(session) = crate::api::real_test::session() else {
+            return;
+        };
         let client = http_client::Client::new().unwrap();
         let api_client = SdkApiClient::new(client, Default::default());
         api_client.login_with_session(session).await.unwrap();

@@ -800,7 +800,7 @@ where
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::collections::HashSet;
     use std::path::Path;
 

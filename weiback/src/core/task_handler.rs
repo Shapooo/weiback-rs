@@ -1023,7 +1023,7 @@ fn parse_video_url(url: &str) -> Result<Url> {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::path::Path;
 
     use weibosdk_rs::mock::MockClient;

@@ -154,7 +154,7 @@ where {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use tempfile::{TempDir, tempdir};
     use tokio::fs;
 

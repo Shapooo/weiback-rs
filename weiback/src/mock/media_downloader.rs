@@ -129,7 +129,7 @@ impl MediaDownloader for MockMediaDownloader {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::io;
 

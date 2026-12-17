@@ -58,7 +58,7 @@ pub(super) fn ago(ts: i64) -> String {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     // 精确导入：`use super::*` 会把 gpui 的 `test` 宏带进来，覆盖 `#[test]`。
     use super::{media_label, reason_label};
     use weiback::media_failure::{FailedMediaEntry, MediaKind};

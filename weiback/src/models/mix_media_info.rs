@@ -34,7 +34,7 @@ pub enum MixMediaInfoItem {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use std::fs::read_to_string;
     use std::path::Path;

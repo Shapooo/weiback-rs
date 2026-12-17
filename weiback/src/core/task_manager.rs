@@ -287,7 +287,7 @@ impl TaskManager {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
 
     #[test]

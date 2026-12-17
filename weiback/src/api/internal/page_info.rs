@@ -137,7 +137,7 @@ impl From<PageInfoInternal> for PageInfo {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use super::*;
     use serde_json::{Value, from_str, from_value};
     use std::fs::read_to_string;

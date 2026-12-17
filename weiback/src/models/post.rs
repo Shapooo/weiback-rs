@@ -37,7 +37,7 @@ pub struct Post {
 }
 
 #[cfg(test)]
-mod local_tests {
+mod tests {
     use std::fs::read_to_string;
     use std::path::Path;
 
