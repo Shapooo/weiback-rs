@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use url::Url;
 
@@ -47,6 +48,8 @@ impl std::fmt::Debug for MockMediaDownloader {
 struct Inner {
     /// A map from URL to a pre-defined download result (either success with `Bytes` or an `Error`).
     responses: HashMap<Url, Result<Bytes>>,
+    /// Recorded download requests, in call order.
+    calls: Vec<MediaSpec>,
 }
 
 impl MockMediaDownloader {
@@ -74,32 +77,33 @@ impl MockMediaDownloader {
     pub fn add_response(&self, url: Url, response: Result<Bytes>) {
         self.inner.lock().unwrap().responses.insert(url, response);
     }
-}
 
-impl MediaDownloader for MockMediaDownloader {
-    /// Simulates downloading a media file.
-    ///
-    /// It checks for a mocked response for the given URL. If found, it uses that.
-    /// Otherwise, its behavior depends on `default_succ`. If `default_succ` is true,
-    /// it calls the callback with dummy data; if false, it records a task error.
-    ///
-    /// # Arguments
-    /// * `ctx` - The task context for reporting errors.
-    /// * `url` - The URL of the media to "download".
-    /// * `callback` - The callback to execute with the "downloaded" data.
-    ///
-    /// # Returns
-    /// A `Result` indicating if the download request was processed by the mock.
-    /// Actual success/failure of the simulated download is handled by the mock's
-    /// internal logic and reported via `ctx.task_manager.add_task_error`.
-    async fn download_media(
+    /// Returns the specs of every download request handled by this mock.
+    pub fn calls(&self) -> Vec<MediaSpec> {
+        self.inner.lock().unwrap().calls.clone()
+    }
+
+    /// Returns the normalized keys of every download request handled by this mock.
+    pub fn call_keys(&self) -> Vec<String> {
+        self.calls().iter().map(MediaSpec::key).collect()
+    }
+
+    pub fn clear_calls(&self) {
+        self.inner.lock().unwrap().calls.clear();
+    }
+
+    async fn execute(
         &self,
         ctx: Arc<TaskContext>,
         spec: MediaSpec,
         callback: AsyncDownloadCallback,
     ) -> Result<()> {
         let url = spec.url().clone();
-        let response = self.inner.lock().unwrap().responses.remove(&url);
+        let response = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.calls.push(spec.clone());
+            inner.responses.remove(&url)
+        };
         let result = match response {
             Some(Ok(data)) => (callback)(ctx.clone(), data).await,
             Some(Err(e)) => Err(e),
@@ -124,7 +128,46 @@ impl MediaDownloader for MockMediaDownloader {
             }
         }
 
+        result
+    }
+}
+
+#[async_trait]
+impl MediaDownloader for MockMediaDownloader {
+    /// Simulates downloading a media file.
+    ///
+    /// It checks for a mocked response for the given URL. If found, it uses that.
+    /// Otherwise, its behavior depends on `default_succ`. If `default_succ` is true,
+    /// it calls the callback with dummy data; if false, it records a task error.
+    ///
+    /// # Arguments
+    /// * `ctx` - The task context for reporting errors.
+    /// * `url` - The URL of the media to "download".
+    /// * `callback` - The callback to execute with the "downloaded" data.
+    ///
+    /// # Returns
+    /// A `Result` indicating if the download request was processed by the mock.
+    /// Actual success/failure of the simulated download is handled by the mock's
+    /// internal logic and reported via `ctx.task_manager.add_task_error`.
+    async fn download_media(
+        &self,
+        ctx: Arc<TaskContext>,
+        spec: MediaSpec,
+        callback: AsyncDownloadCallback,
+    ) -> Result<()> {
+        // Fire-and-forget semantics: the outcome is reported as a task error
+        // and recorded in the failed-media list, but queueing itself succeeds.
+        let _ = self.execute(ctx, spec, callback).await;
         Ok(())
+    }
+
+    async fn download_media_with_result(
+        &self,
+        ctx: Arc<TaskContext>,
+        spec: MediaSpec,
+        callback: AsyncDownloadCallback,
+    ) -> Result<()> {
+        self.execute(ctx, spec, callback).await
     }
 }
 

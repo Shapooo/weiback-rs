@@ -41,6 +41,7 @@ anyhow = { workspace = true }
 clap = { workspace = true }
 mockito = "1"
 tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 walkdir = { workspace = true }
 weibosdk-rs = { workspace = true, features = ["test-mocks"] }
 

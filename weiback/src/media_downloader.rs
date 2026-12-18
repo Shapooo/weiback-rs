@@ -16,12 +16,12 @@
 //! simultaneous downloads) using `tokio::select!` with `FuturesUnordered` to multiplex
 //! between multiple in-flight download tasks.
 
-#![allow(async_fn_in_trait)]
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use bytes::Bytes;
 use futures::stream::{FuturesUnordered, StreamExt};
 use reqwest::Client;
@@ -53,6 +53,7 @@ pub trait MediaDownloaderStatusListener: Send + Sync {
 }
 
 /// A trait for high-level media downloading capabilities.
+#[async_trait]
 pub trait MediaDownloader: Clone + Send + Sync + 'static {
     /// Queues a media download request.
     ///
@@ -182,6 +183,7 @@ pub fn create_downloader(
     (handle, worker)
 }
 
+#[async_trait]
 impl MediaDownloader for MediaDownloaderHandle {
     /// Sends a download request to the background worker.
     ///

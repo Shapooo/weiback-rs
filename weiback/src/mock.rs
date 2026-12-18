@@ -7,7 +7,9 @@
 
 pub mod api;
 pub mod exporter;
+pub mod harness;
 pub mod media_downloader;
 
-pub use api::MockApi;
+pub use api::{ApiCall, MockApi, ScriptedApi};
+pub use harness::{TestHarness, TestTaskHandler, test_settings};
 pub use media_downloader::MockMediaDownloader;

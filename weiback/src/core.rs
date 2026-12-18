@@ -25,16 +25,17 @@ use tokio::spawn;
 use tracing::{error, info, warn};
 use weibosdk_rs::{ApiClient as SdkApiClient, api_client::LoginState, session::Session};
 
+use crate::api::ApiClient;
 #[cfg(not(feature = "dev-mode"))]
 use crate::api::DefaultApiClient;
 #[cfg(feature = "dev-mode")]
 use crate::api::DevApiClient;
 use crate::config::{CorePaths, TaskSettings};
 use crate::error::Result;
-use crate::exporter::ExporterImpl;
-use crate::media_downloader::MediaDownloaderHandle;
+use crate::exporter::{Exporter, ExporterImpl};
+use crate::media_downloader::{MediaDownloader, MediaDownloaderHandle};
 use crate::models::User;
-use crate::storage::StorageImpl;
+use crate::storage::{Storage, StorageImpl};
 pub use task::{
     BackupFavoritesOptions, BackupUserPostsOptions, CleanupInvalidPostsOptions, DeletePostOptions,
     ExportJobOptions, PaginatedPostInfo, PostQuery, RetryFailedMediaOptions, TaskContext,
@@ -60,9 +61,9 @@ macro_rules! run_short_task {
 }
 
 #[cfg(not(feature = "dev-mode"))]
-type TH = TaskHandler<DefaultApiClient, StorageImpl, ExporterImpl, MediaDownloaderHandle>;
+type DefaultCoreApiClient = DefaultApiClient;
 #[cfg(feature = "dev-mode")]
-type TH = TaskHandler<DevApiClient, StorageImpl, ExporterImpl, MediaDownloaderHandle>;
+type DefaultCoreApiClient = DevApiClient;
 
 #[cfg(feature = "dev-mode")]
 type CurrentSdkApiClient = SdkApiClient<crate::dev_client::DevClient>;
@@ -74,22 +75,36 @@ type CurrentSdkApiClient = SdkApiClient<weibosdk_rs::Client>;
 /// `Core` maintains the state of running tasks and provides high-level methods for
 /// interacting with Weibo APIs and local storage. It is typically wrapped in an
 /// [`Arc`] and shared across the application.
-pub struct Core {
+///
+/// Collaborators are generic parameters with production defaults so tests can
+/// construct it with offline scripted doubles.
+pub struct Core<
+    A: ApiClient = DefaultCoreApiClient,
+    S: Storage = StorageImpl,
+    E: Exporter = ExporterImpl,
+    D: MediaDownloader = MediaDownloaderHandle,
+> {
     next_task_id: AtomicU64,
-    task_handler: Arc<TH>,
+    task_handler: Arc<TaskHandler<A, S, E, D>>,
     task_manager: Arc<TaskManager>,
     sdk_api_client: Arc<CurrentSdkApiClient>,
     paths: Arc<CorePaths>,
 }
 
-impl Core {
+impl<A, S, E, D> Core<A, S, E, D>
+where
+    A: ApiClient + 'static,
+    S: Storage,
+    E: Exporter + 'static,
+    D: MediaDownloader,
+{
     /// Creates a new `Core` instance.
     ///
     /// This is an internal constructor used by `CoreBuilder`.
     /// Core identity comes from the frontend once at startup; this crate
     /// performs no config file I/O itself and holds no mutable config.
     pub(crate) fn new(
-        task_handler: TH,
+        task_handler: TaskHandler<A, S, E, D>,
         sdk_api_client: Arc<CurrentSdkApiClient>,
         paths: Arc<CorePaths>,
     ) -> Result<Self> {
@@ -367,7 +382,16 @@ impl Core {
 }
 
 #[tracing::instrument(skip(task_handler, ctx), fields(task_id = ctx.task_id))]
-async fn handle_task_request(task_handler: Arc<TH>, ctx: Arc<TaskContext>, request: TaskRequest) {
+async fn handle_task_request<A, S, E, D>(
+    task_handler: Arc<TaskHandler<A, S, E, D>>,
+    ctx: Arc<TaskContext>,
+    request: TaskRequest,
+) where
+    A: ApiClient + 'static,
+    S: Storage,
+    E: Exporter + 'static,
+    D: MediaDownloader,
+{
     let task_id = ctx.task_id.unwrap();
     info!("Handling task request for task_id: {}", task_id);
 
@@ -412,6 +436,188 @@ async fn handle_task_request(task_handler: Arc<TH>, ctx: Arc<TaskContext>, reque
         info!("Task {} completed successfully", task_id);
         if let Err(e) = ctx.task_manager.finish() {
             error!("Failed to set task {} as finished: {}", task_id, e);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use tokio::sync::oneshot;
+    use weibosdk_rs::ApiClient as SdkApiClient;
+
+    use super::*;
+    use crate::{
+        core::task::{BackupType, CleanupPicturesOptions, ExportOutputConfig, ResolutionPolicy},
+        core::task_manager::TaskStatus,
+        mock::{
+            ScriptedApi, TestHarness, exporter::MockExporter, media_downloader::MockMediaDownloader,
+        },
+        models::Post,
+        storage::Storage,
+    };
+
+    fn test_sdk_client() -> Arc<CurrentSdkApiClient> {
+        let http_client = weibosdk_rs::Client::new().unwrap();
+        Arc::new(SdkApiClient::new(http_client, Default::default()))
+    }
+
+    struct TerminalListener {
+        tx: Arc<Mutex<Option<oneshot::Sender<TaskStatus>>>>,
+    }
+
+    impl TaskEventListener for TerminalListener {
+        fn on_task_updated(&self, task: &Task) {
+            if task.status != TaskStatus::InProgress
+                && let Some(tx) = self.tx.lock().unwrap().take()
+            {
+                let _ = tx.send(task.status.clone());
+            }
+        }
+
+        fn on_task_error(&self, _error: &TaskError) {}
+    }
+
+    async fn start_and_wait(
+        core: &Core<ScriptedApi, StorageImpl, MockExporter, MockMediaDownloader>,
+        request: TaskRequest,
+        settings: TaskSettings,
+    ) -> TaskStatus {
+        let (tx, rx) = oneshot::channel();
+        core.set_task_event_listener(Box::new(TerminalListener {
+            tx: Arc::new(Mutex::new(Some(tx))),
+        }))
+        .unwrap();
+        core.start_task(request, settings).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), rx)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn base_query() -> PostQuery {
+        PostQuery {
+            user_id: None,
+            start_date: None,
+            end_date: None,
+            search_term: None,
+            is_favorited: false,
+            reverse_order: false,
+            page: 1,
+            posts_per_page: 20,
+        }
+    }
+
+    #[tokio::test]
+    async fn start_task_completes_client_request() {
+        let h = TestHarness::new().await;
+        let core = Core::new(h.handler.clone(), test_sdk_client(), h.paths.clone()).unwrap();
+
+        let status = start_and_wait(&core, TaskRequest::CleanupOutdatedAvatars, h.settings).await;
+        assert_eq!(status, TaskStatus::Completed);
+
+        let task = core.get_current_task().await.unwrap().unwrap();
+        assert_eq!(task.id, 1);
+        assert_eq!(task.status, TaskStatus::Completed);
+        assert!(task.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn start_task_marks_task_failed_when_handler_fails() {
+        let h = TestHarness::new().await;
+        h.storage
+            .save_post(&Post {
+                id: 42,
+                idstr: "42".to_string(),
+                mblogid: "m42".to_string(),
+                text: "export me".to_string(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        h.exporter.set_should_fail(true);
+        let core = Core::new(h.handler.clone(), test_sdk_client(), h.paths.clone()).unwrap();
+
+        let status = start_and_wait(
+            &core,
+            TaskRequest::Export(ExportJobOptions {
+                query: base_query(),
+                output: ExportOutputConfig {
+                    task_name: "core-fail".to_string(),
+                    export_dir: h.paths.data_dir.join("export"),
+                },
+            }),
+            h.settings,
+        )
+        .await;
+        assert_eq!(status, TaskStatus::Failed);
+
+        let task = core.get_current_task().await.unwrap().unwrap();
+        assert_eq!(task.status, TaskStatus::Failed);
+        assert!(
+            task.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Mock error")
+        );
+    }
+
+    #[tokio::test]
+    async fn handle_task_request_dispatches_every_variant_to_completion() {
+        let h = TestHarness::new().await;
+        let requests = vec![
+            TaskRequest::BackupUser(BackupUserPostsOptions {
+                num_pages: 0,
+                uid: 1,
+                backup_type: BackupType::Normal,
+            }),
+            TaskRequest::UnfavoritePosts,
+            TaskRequest::BackupFavorites(BackupFavoritesOptions { num_pages: 0 }),
+            TaskRequest::RebackupPosts(base_query()),
+            TaskRequest::RebackupMissingImages(base_query()),
+            TaskRequest::CleanupInvalidPictures,
+            TaskRequest::RetryFailedMedia(RetryFailedMediaOptions { urls: None }),
+            TaskRequest::Export(ExportJobOptions {
+                query: base_query(),
+                output: ExportOutputConfig {
+                    task_name: "dispatch".to_string(),
+                    export_dir: h.paths.data_dir.join("export"),
+                },
+            }),
+            TaskRequest::CleanupPictures(CleanupPicturesOptions {
+                policy: ResolutionPolicy::Highest,
+            }),
+            TaskRequest::CleanupOutdatedAvatars,
+            TaskRequest::CleanupInvalidPosts(CleanupInvalidPostsOptions {
+                clean_retweeted_invalid: false,
+            }),
+        ];
+        assert_eq!(requests.len(), 11);
+
+        for request in requests {
+            let manager = Arc::new(TaskManager::new());
+            let (task_type, title, total) = request.task_meta();
+            manager
+                .start_task(1, task_type, title.into(), total)
+                .unwrap();
+            let ctx = Arc::new(TaskContext {
+                task_id: Some(1),
+                paths: h.paths.clone(),
+                settings: h.settings,
+                task_manager: manager.clone(),
+            });
+
+            handle_task_request(Arc::new(h.handler.clone()), ctx, request.clone()).await;
+
+            let task = manager.get_current().unwrap().unwrap();
+            assert_eq!(
+                task.status,
+                TaskStatus::Completed,
+                "variant {request:?} should complete"
+            );
+            assert!(task.error.is_none(), "variant {request:?}");
         }
     }
 }

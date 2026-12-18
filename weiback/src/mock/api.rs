@@ -6,6 +6,7 @@
 //! predictable and isolated testing of application logic that depends on API interactions.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use url::Url;
@@ -16,7 +17,7 @@ use crate::{
         ApiClient, ApiClientImpl, ContainerType, EmojiUpdateApi, FavoritesApi, ProfileStatusesApi,
         StatusesShowApi,
     },
-    error::Result,
+    error::{Error, Result},
     models::post::Post,
 };
 
@@ -105,6 +106,209 @@ impl ProfileStatusesApi for MockApi {
 
 #[async_trait]
 impl ApiClient for MockApi {}
+
+/// A recorded API call made through [`ScriptedApi`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ApiCall {
+    EmojiUpdate,
+    Favorites {
+        page: u32,
+        count: u32,
+    },
+    FavoritesDestroy {
+        id: i64,
+    },
+    StatusesShow {
+        id: i64,
+    },
+    ProfileStatuses {
+        uid: i64,
+        page: u32,
+        container_type: ContainerType,
+        count: u32,
+    },
+}
+
+type ScriptedResult<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Default)]
+struct ScriptedState {
+    calls: Vec<ApiCall>,
+    emoji_update: Option<ScriptedResult<HashMap<String, Url>>>,
+    favorites: HashMap<u32, ScriptedResult<Vec<Post>>>,
+    favorites_destroy: HashMap<i64, ScriptedResult<()>>,
+    statuses_show: HashMap<i64, ScriptedResult<Post>>,
+    profile_statuses: HashMap<(i64, u32), ScriptedResult<Vec<Post>>>,
+}
+
+/// An in-memory scripted [`ApiClient`] for offline task tests.
+///
+/// Responses are keyed by the request identity (page / id / uid+page),
+/// can be either data or an injected error, and every call is recorded so
+/// tests can assert pagination, container type and short-circuit behaviour.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptedApi {
+    state: Arc<Mutex<ScriptedState>>,
+}
+
+impl ScriptedApi {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_emoji_update(&self, response: ScriptedResult<HashMap<String, Url>>) {
+        self.state.lock().unwrap().emoji_update = Some(response);
+    }
+
+    pub fn script_favorites_ok(&self, page: u32, posts: Vec<Post>) {
+        self.state.lock().unwrap().favorites.insert(page, Ok(posts));
+    }
+
+    pub fn script_favorites_err(&self, page: u32, message: impl Into<String>) {
+        self.state
+            .lock()
+            .unwrap()
+            .favorites
+            .insert(page, Err(message.into()));
+    }
+
+    pub fn script_favorites_destroy_ok(&self, id: i64) {
+        self.state
+            .lock()
+            .unwrap()
+            .favorites_destroy
+            .insert(id, Ok(()));
+    }
+
+    pub fn script_favorites_destroy_err(&self, id: i64, message: impl Into<String>) {
+        self.state
+            .lock()
+            .unwrap()
+            .favorites_destroy
+            .insert(id, Err(message.into()));
+    }
+
+    pub fn script_statuses_show_ok(&self, id: i64, post: Post) {
+        self.state
+            .lock()
+            .unwrap()
+            .statuses_show
+            .insert(id, Ok(post));
+    }
+
+    pub fn script_statuses_show_err(&self, id: i64, message: impl Into<String>) {
+        self.state
+            .lock()
+            .unwrap()
+            .statuses_show
+            .insert(id, Err(message.into()));
+    }
+
+    pub fn script_profile_statuses_ok(&self, uid: i64, page: u32, posts: Vec<Post>) {
+        self.state
+            .lock()
+            .unwrap()
+            .profile_statuses
+            .insert((uid, page), Ok(posts));
+    }
+
+    pub fn script_profile_statuses_err(&self, uid: i64, page: u32, message: impl Into<String>) {
+        self.state
+            .lock()
+            .unwrap()
+            .profile_statuses
+            .insert((uid, page), Err(message.into()));
+    }
+
+    pub fn calls(&self) -> Vec<ApiCall> {
+        self.state.lock().unwrap().calls.clone()
+    }
+
+    pub fn clear_calls(&self) {
+        self.state.lock().unwrap().calls.clear();
+    }
+}
+
+fn scripted_error(what: &str) -> Error {
+    Error::InconsistentTask(format!("scripted api: no response for {what}"))
+}
+
+fn into_result<T>(response: ScriptedResult<T>) -> Result<T> {
+    response.map_err(Error::InconsistentTask)
+}
+
+#[async_trait]
+impl EmojiUpdateApi for ScriptedApi {
+    async fn emoji_update(&self) -> Result<HashMap<String, Url>> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(ApiCall::EmojiUpdate);
+        match state.emoji_update.clone() {
+            Some(response) => into_result(response),
+            None => Ok(HashMap::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl FavoritesApi for ScriptedApi {
+    async fn favorites(&self, page: u32, count: u32) -> Result<Vec<Post>> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(ApiCall::Favorites { page, count });
+        match state.favorites.get(&page).cloned() {
+            Some(response) => into_result(response),
+            None => Err(scripted_error(&format!("favorites page {page}"))),
+        }
+    }
+
+    async fn favorites_destroy(&self, id: i64) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(ApiCall::FavoritesDestroy { id });
+        match state.favorites_destroy.get(&id).cloned() {
+            Some(response) => into_result(response),
+            None => Err(scripted_error(&format!("favorites_destroy {id}"))),
+        }
+    }
+}
+
+#[async_trait]
+impl StatusesShowApi for ScriptedApi {
+    async fn statuses_show(&self, id: i64) -> Result<Post> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(ApiCall::StatusesShow { id });
+        match state.statuses_show.get(&id).cloned() {
+            Some(response) => into_result(response),
+            None => Err(scripted_error(&format!("statuses_show {id}"))),
+        }
+    }
+}
+
+#[async_trait]
+impl ProfileStatusesApi for ScriptedApi {
+    async fn profile_statuses(
+        &self,
+        uid: i64,
+        page: u32,
+        container_type: ContainerType,
+        count: u32,
+    ) -> Result<Vec<Post>> {
+        let mut state = self.state.lock().unwrap();
+        state.calls.push(ApiCall::ProfileStatuses {
+            uid,
+            page,
+            container_type,
+            count,
+        });
+        match state.profile_statuses.get(&(uid, page)).cloned() {
+            Some(response) => into_result(response),
+            None => Err(scripted_error(&format!(
+                "profile_statuses uid {uid} page {page}"
+            ))),
+        }
+    }
+}
+
+#[async_trait]
+impl ApiClient for ScriptedApi {}
 
 #[cfg(test)]
 mod tests {
