@@ -841,7 +841,7 @@ mod tests {
     use crate::{
         api::{favorites::FavoritesSucc, profile_statuses::ProfileStatusesSucc},
         config::{CoreConfig, CorePaths},
-        models::{PictureDefinition, Post, VideoMeta},
+        models::{PictureDefinition, Post, User, VideoMeta},
     };
 
     async fn setup_storage() -> StorageImpl {
@@ -908,6 +908,32 @@ mod tests {
         }
     }
 
+    /// The fixture reuses some users with different signed avatar URLs.
+    /// User rows are keyed by id, so comparisons ignore URL query signatures.
+    fn normalize_avatar_urls(user: &mut User) {
+        let placeholder = Url::parse("https://example.com/avatar.jpg").unwrap();
+        user.avatar_hd = placeholder.clone();
+        user.avatar_large = placeholder.clone();
+        user.profile_image_url = placeholder;
+    }
+
+    fn normalize_post(post: &mut Post) {
+        if let Some(user) = post.user.as_mut() {
+            normalize_avatar_urls(user);
+        }
+        if let Some(retweeted) = post.retweeted_status.as_deref_mut() {
+            normalize_post(retweeted);
+        }
+    }
+
+    fn assert_post_eq(actual: &Post, expected: &Post) {
+        let mut actual = actual.clone();
+        let mut expected = expected.clone();
+        normalize_post(&mut actual);
+        normalize_post(&mut expected);
+        assert_eq!(actual, expected);
+    }
+
     async fn create_test_users() -> Vec<User> {
         create_test_posts()
             .await
@@ -957,16 +983,18 @@ mod tests {
     async fn test_save_and_get_favorites() {
         let storage = setup_storage().await;
         let posts = create_test_posts().await;
-
-        let mut favorited_sum = 0;
         let posts = posts
             .into_iter()
             .map(|p| (p.id, p))
             .collect::<HashMap<i64, Post>>();
+        let favorited_posts = posts
+            .iter()
+            .filter(|(_, p)| p.favorited)
+            .map(|(id, p)| (*id, p))
+            .collect::<HashMap<i64, &Post>>();
+        assert!(!favorited_posts.is_empty());
+
         for post in posts.values() {
-            if post.favorited {
-                favorited_sum += 1;
-            }
             storage.save_post(post).await.unwrap();
         }
 
@@ -981,25 +1009,32 @@ mod tests {
             posts_per_page: 1_000_000_000,
         };
         let paginated_posts = storage.query_posts(query).await.unwrap();
-        let fetched_posts = paginated_posts.posts;
+        assert_eq!(
+            paginated_posts.total_items,
+            favorited_posts.len() as u64,
+            "query total_items should match favorited posts"
+        );
+        assert_eq!(
+            paginated_posts.posts.len(),
+            favorited_posts.len(),
+            "query should return every favorited post"
+        );
 
-        assert_eq!(fetched_posts.len(), favorited_sum);
-
-        for fetched in fetched_posts.iter() {
-            let original = posts.get(&fetched.id).unwrap();
-            if let (Some(original_user), Some(fetched_user)) = (&original.user, &fetched.user) {
-                assert_eq!(original_user.id, fetched_user.id);
-            }
-            if let (Some(original_retweeted), Some(fetched_retweeted)) =
-                (&original.retweeted_status, &fetched.retweeted_status)
-            {
-                assert_eq!(original_retweeted.id, fetched_retweeted.id);
-                if let (Some(original_retweeted_user), Some(fetched_retweeted_user)) =
-                    (&original_retweeted.user, &fetched_retweeted.user)
-                {
-                    assert_eq!(original_retweeted_user.id, fetched_retweeted_user.id);
-                }
-            }
+        let fetched_ids = paginated_posts
+            .posts
+            .iter()
+            .map(|p| p.id)
+            .collect::<HashSet<_>>();
+        assert_eq!(
+            fetched_ids,
+            favorited_posts.keys().copied().collect::<HashSet<_>>()
+        );
+        for fetched in &paginated_posts.posts {
+            assert!(fetched.favorited);
+            let original = favorited_posts
+                .get(&fetched.id)
+                .unwrap_or_else(|| panic!("unexpected post returned: {}", fetched.id));
+            assert_post_eq(fetched, original);
         }
     }
 
@@ -1007,14 +1042,20 @@ mod tests {
     async fn test_get_posts() {
         let storage = setup_storage().await;
         let posts = create_test_posts().await;
-        let mut ids = HashSet::new();
-        for post in posts.iter() {
-            if let Some(ret) = post.retweeted_status.as_ref() {
-                ids.insert(ret.id);
+
+        let mut expected_posts = HashMap::new();
+        for post in &posts {
+            if let Some(ret) = post.retweeted_status.as_deref() {
+                expected_posts.insert(ret.id, ret.clone());
             }
-            ids.insert(post.id);
+            expected_posts.insert(post.id, post.clone());
             storage.save_post(post).await.unwrap();
         }
+        let mut expected_ids = expected_posts.keys().copied().collect::<Vec<_>>();
+        assert!(!expected_ids.is_empty());
+        expected_ids.sort_unstable();
+        let ascending_ids = expected_ids.clone();
+        expected_ids.reverse();
 
         let mut query = PostQuery {
             user_id: None,
@@ -1027,11 +1068,29 @@ mod tests {
             posts_per_page: 1_000_000,
         };
         let fetched_posts = storage.query_posts(query.clone()).await.unwrap();
-        assert_eq!(fetched_posts.posts.len(), ids.len());
+        assert_eq!(fetched_posts.total_items, expected_ids.len() as u64);
+        assert_eq!(
+            fetched_posts.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids
+        );
+        for fetched in &fetched_posts.posts {
+            assert_post_eq(fetched, &expected_posts[&fetched.id]);
+        }
 
         query.reverse_order = true;
         let fetched_posts_rev = storage.query_posts(query).await.unwrap();
-        assert_eq!(fetched_posts_rev.posts.len(), ids.len());
+        assert_eq!(fetched_posts_rev.total_items, expected_ids.len() as u64);
+        assert_eq!(
+            fetched_posts_rev
+                .posts
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            ascending_ids
+        );
+        for fetched in &fetched_posts_rev.posts {
+            assert_post_eq(fetched, &expected_posts[&fetched.id]);
+        }
     }
 
     #[tokio::test]
@@ -1039,24 +1098,23 @@ mod tests {
         let storage = setup_storage().await;
         let posts = create_test_posts().await;
         let uid = 1401527553;
-        let mut ones_post_ids = HashSet::new();
-        for post in posts.iter() {
-            if let Some(user) = post.user.as_ref()
-                && user.id == uid
-            {
-                ones_post_ids.insert(post.id);
+        let mut expected_posts = HashMap::new();
+        for post in &posts {
+            if let Some(ret) = post.retweeted_status.as_deref() {
+                expected_posts.insert(ret.id, ret.clone());
             }
-            if let Some(rs) = post.retweeted_status.as_ref()
-                && let Some(user) = rs.user.as_ref()
-                && user.id == uid
-            {
-                ones_post_ids.insert(rs.id);
-            }
-        }
-
-        for post in posts.iter() {
+            expected_posts.insert(post.id, post.clone());
             storage.save_post(post).await.unwrap();
         }
+        let expected_posts = expected_posts
+            .into_iter()
+            .filter(|(_, p)| p.user.as_ref().is_some_and(|u| u.id == uid))
+            .collect::<HashMap<_, _>>();
+        let mut expected_ids = expected_posts.keys().copied().collect::<Vec<_>>();
+        assert!(!expected_ids.is_empty());
+        expected_ids.sort_unstable();
+        let ascending_ids = expected_ids.clone();
+        expected_ids.reverse();
 
         let mut query = PostQuery {
             user_id: Some(uid),
@@ -1066,14 +1124,29 @@ mod tests {
             is_favorited: false,
             reverse_order: false,
             page: 1,
-            posts_per_page: ones_post_ids.len() as u32,
+            posts_per_page: 1_000_000,
         };
         let fetched_posts = storage.query_posts(query.clone()).await.unwrap();
-        assert_eq!(fetched_posts.posts.len(), ones_post_ids.len());
+        assert_eq!(fetched_posts.total_items, expected_ids.len() as u64);
+        assert_eq!(
+            fetched_posts.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids
+        );
+        for fetched in &fetched_posts.posts {
+            assert_post_eq(fetched, &expected_posts[&fetched.id]);
+        }
 
         query.reverse_order = true;
         let fetched_posts_rev = storage.query_posts(query).await.unwrap();
-        assert_eq!(fetched_posts_rev.posts.len(), ones_post_ids.len());
+        assert_eq!(fetched_posts_rev.total_items, expected_ids.len() as u64);
+        assert_eq!(
+            fetched_posts_rev
+                .posts
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            ascending_ids
+        );
     }
 
     #[tokio::test]
@@ -1091,6 +1164,12 @@ mod tests {
             }
             storage.save_post(&post).await.unwrap();
         }
+        assert!(!favorited.is_empty());
+        assert!(!not_favorited.is_empty());
+
+        let mut expected_favorited_desc = favorited.iter().copied().collect::<Vec<_>>();
+        expected_favorited_desc.sort_unstable();
+        expected_favorited_desc.reverse();
 
         let query = PostQuery {
             user_id: None,
@@ -1104,27 +1183,47 @@ mod tests {
         };
         let paginated_posts = storage.query_posts(query).await.unwrap();
         assert_eq!(paginated_posts.total_items, favorited.len() as u64);
-
-        let to_unfav = storage.get_posts_id_to_unfavorite().await.unwrap();
-        assert_eq!(to_unfav.len(), favorited.len());
-
-        for id in to_unfav.iter().take(to_unfav.len() / 3) {
-            storage.mark_post_unfavorited(*id).await.unwrap();
-        }
-
         assert_eq!(
-            storage.get_posts_id_to_unfavorite().await.unwrap().len(),
-            favorited.len() - favorited.len() / 3
+            paginated_posts
+                .posts
+                .iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            expected_favorited_desc[..2]
         );
 
+        let mut to_unfav = storage.get_posts_id_to_unfavorite().await.unwrap();
+        assert_eq!(to_unfav.iter().copied().collect::<HashSet<_>>(), favorited);
+        to_unfav.sort_unstable();
+
+        let mut remaining = favorited.clone();
+        for id in to_unfav.iter().take(favorited.len() / 3) {
+            storage.mark_post_unfavorited(*id).await.unwrap();
+            remaining.remove(id);
+            assert!(!storage.get_post(*id).await.unwrap().unwrap().favorited);
+        }
+
+        let mut remaining_ids = storage.get_posts_id_to_unfavorite().await.unwrap();
+        remaining_ids.sort_unstable();
+        let mut expected_remaining = remaining.iter().copied().collect::<Vec<_>>();
+        expected_remaining.sort_unstable();
+        assert_eq!(remaining_ids, expected_remaining);
+
+        let mut marked_favorited = Vec::new();
         for id in not_favorited.iter().take(not_favorited.len() / 3) {
             storage.mark_post_favorited(*id).await.unwrap();
+            marked_favorited.push(*id);
+        }
+        for id in &marked_favorited {
+            assert!(storage.get_post(*id).await.unwrap().unwrap().favorited);
+            remaining.insert(*id);
         }
 
-        assert_eq!(
-            storage.get_posts_id_to_unfavorite().await.unwrap().len(),
-            favorited.len() - favorited.len() / 3 + not_favorited.len() / 3
-        );
+        let mut remaining_ids = storage.get_posts_id_to_unfavorite().await.unwrap();
+        remaining_ids.sort_unstable();
+        let mut expected_remaining = remaining.iter().copied().collect::<Vec<_>>();
+        expected_remaining.sort_unstable();
+        assert_eq!(remaining_ids, expected_remaining);
     }
 
     #[tokio::test]
@@ -1452,11 +1551,114 @@ mod tests {
         storage.delete_picture_by_url(&paths, &url).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn test_query_posts_date_filter_and_pagination() {
+        let storage = setup_storage().await;
+        let specs = [
+            (10, "2024-01-01T00:00:00+00:00"),
+            (11, "2024-01-02T00:00:00+00:00"),
+            (12, "2024-01-03T00:00:00+00:00"),
+            (13, "2024-01-04T00:00:00+00:00"),
+            (14, "2024-01-05T00:00:00+00:00"),
+        ];
+        let mut posts = HashMap::new();
+        for (id, created_at) in specs {
+            let post = Post {
+                created_at: DateTime::parse_from_rfc3339(created_at).unwrap(),
+                ..make_post(id, &format!("post {id}"), None)
+            };
+            storage.save_post(&post).await.unwrap();
+            posts.insert(id, post);
+        }
+
+        let mut query = PostQuery {
+            user_id: None,
+            start_date: None,
+            end_date: None,
+            search_term: None,
+            is_favorited: false,
+            reverse_order: false,
+            page: 1,
+            posts_per_page: 2,
+        };
+
+        let page1 = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(page1.total_items, 5);
+        assert_eq!(
+            page1.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![14, 13]
+        );
+        assert_post_eq(&page1.posts[0], &posts[&14]);
+        assert_post_eq(&page1.posts[1], &posts[&13]);
+
+        query.page = 2;
+        let page2 = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(page2.total_items, 5);
+        assert_eq!(
+            page2.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![12, 11]
+        );
+        assert_post_eq(&page2.posts[0], &posts[&12]);
+        assert_post_eq(&page2.posts[1], &posts[&11]);
+
+        query.page = 3;
+        let page3 = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(page3.total_items, 5);
+        assert_eq!(
+            page3.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![10]
+        );
+
+        query.page = 1;
+        query.reverse_order = true;
+        let reversed = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(reversed.total_items, 5);
+        assert_eq!(
+            reversed.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![10, 11]
+        );
+
+        query.reverse_order = false;
+        query.posts_per_page = 10;
+        query.start_date = Some(
+            DateTime::parse_from_rfc3339("2024-01-02T00:00:00+00:00")
+                .unwrap()
+                .timestamp(),
+        );
+        let from_start = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(from_start.total_items, 4);
+        assert_eq!(
+            from_start.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![14, 13, 12, 11]
+        );
+
+        query.end_date = Some(
+            DateTime::parse_from_rfc3339("2024-01-04T00:00:00+00:00")
+                .unwrap()
+                .timestamp(),
+        );
+        let within_range = storage.query_posts(query.clone()).await.unwrap();
+        assert_eq!(within_range.total_items, 3);
+        assert_eq!(
+            within_range.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![13, 12, 11]
+        );
+
+        query.start_date = None;
+        let until_end = storage.query_posts(query).await.unwrap();
+        assert_eq!(until_end.total_items, 4);
+        assert_eq!(
+            until_end.posts.iter().map(|p| p.id).collect::<Vec<_>>(),
+            vec![13, 12, 11, 10]
+        );
+    }
+
     /// Helper to create a simple post for testing.
     fn make_post(id: i64, text: &str, retweeted_id: Option<Box<Post>>) -> Post {
         Post {
             id,
             text: text.to_string(),
+            idstr: id.to_string(),
             mblogid: format!("mblog_{}", id),
             retweeted_status: retweeted_id,
             created_at: DateTime::parse_from_rfc3339("2024-01-01T00:00:00+00:00").unwrap(),
@@ -1486,14 +1688,51 @@ mod tests {
             })
             .await
             .unwrap();
+        assert!(
+            storage
+                .get_posts_id_to_unfavorite()
+                .await
+                .unwrap()
+                .contains(&root.id)
+        );
 
         // Shallow delete on root with children — should only unfavorite
         storage.delete_post(&paths, root.id, false).await.unwrap();
 
-        // Root should still exist (only unfavorited)
-        assert!(storage.get_post(root.id).await.unwrap().is_some());
-        // Retweet should still exist
-        assert!(storage.get_post(retweet.id).await.unwrap().is_some());
+        // Root should still exist, with all other fields intact, but unfavorited
+        let stored_root = storage
+            .get_post(root.id)
+            .await
+            .unwrap()
+            .expect("root post should remain after shallow delete");
+        assert!(!stored_root.favorited);
+        assert_eq!(stored_root.text, root.text);
+        assert_eq!(stored_root.mblogid, root.mblogid);
+        assert_eq!(stored_root.created_at, root.created_at);
+        // No longer queued for remote unfavorite
+        assert!(
+            !storage
+                .get_posts_id_to_unfavorite()
+                .await
+                .unwrap()
+                .contains(&root.id)
+        );
+
+        // Retweet should still exist and still point at the root
+        let stored_retweet = storage
+            .get_post(retweet.id)
+            .await
+            .unwrap()
+            .expect("retweet should remain after shallow delete");
+        assert_eq!(stored_retweet.text, retweet.text);
+        assert_eq!(
+            stored_retweet
+                .retweeted_status
+                .as_ref()
+                .expect("retweet should keep its original post")
+                .id,
+            root.id
+        );
     }
 
     /// Test shallow delete: deleting a leaf post (no children) actually deletes it.

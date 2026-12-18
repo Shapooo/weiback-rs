@@ -50,7 +50,7 @@ use sea_query::{
 use sea_query_sqlx::SqlxBinder;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, from_value, to_value};
-use sqlx::{Acquire, AssertSqlSafe, Executor, FromRow, Sqlite};
+use sqlx::{Acquire, AssertSqlSafe, Executor, FromRow, Sqlite, SqlitePool};
 use tracing::{debug, error};
 
 use crate::core::task::{PostQuery, SearchTerm};
@@ -381,53 +381,12 @@ where
         .await?;
 
     if post.favorited {
-        mark_post_favorited(&mut *conn, post.id).await?;
+        upsert_favorited_post(&mut conn, post.id).await?;
     }
     Ok(())
 }
 
-/// Marks a post as unfavorited in the `favorited_posts` table.
-///
-/// # Arguments
-///
-/// * `executor` - A database executor.
-/// * `id` - The ID of the post to mark as unfavorited.
-///
-/// # Returns
-///
-/// A `Result` indicating success or failure.
-pub async fn mark_post_unfavorited<'e, E>(executor: E, id: i64) -> Result<()>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    debug!("unfav post {id} in db");
-    let (sql, values) = Query::update()
-        .table(FavoritedPostIden::Table)
-        .values([(FavoritedPostIden::Unfavorited, true.into())])
-        .and_where(Expr::col(FavoritedPostIden::Id).eq(id))
-        .build_sqlx(SqliteQueryBuilder);
-    sqlx::query_with(AssertSqlSafe(sql), values)
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
-/// Marks a post as favorited in the `favorited_posts` table.
-/// If the post already exists in the table, its unfavorited status will be set to `false`.
-///
-/// # Arguments
-///
-/// * `executor` - A database executor.
-/// * `id` - The ID of the post to mark as favorited.
-///
-/// # Returns
-///
-/// A `Result` indicating success or failure.
-pub async fn mark_post_favorited<'e, E>(executor: E, id: i64) -> Result<()>
-where
-    E: Executor<'e, Database = Sqlite>,
-{
-    debug!("mark favorited post {id} in db");
+async fn upsert_favorited_post(conn: &mut sqlx::SqliteConnection, id: i64) -> Result<()> {
     let (sql, values) = Query::insert()
         .into_table(FavoritedPostIden::Table)
         .columns([FavoritedPostIden::Id, FavoritedPostIden::Unfavorited])
@@ -439,7 +398,65 @@ where
         )
         .build_sqlx(SqliteQueryBuilder);
     sqlx::query_with(AssertSqlSafe(sql), values)
-        .execute(executor)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Marks a post as unfavorited in `favorited_posts` and clears `posts.favorited`.
+///
+/// # Arguments
+///
+/// * `pool` - The SQLite pool.
+/// * `id` - The ID of the post to mark as unfavorited.
+///
+/// # Returns
+///
+/// A `Result` indicating success or failure.
+pub async fn mark_post_unfavorited(pool: &SqlitePool, id: i64) -> Result<()> {
+    debug!("unfav post {id} in db");
+    let mut conn = pool.acquire().await?;
+    let (sql, values) = Query::update()
+        .table(FavoritedPostIden::Table)
+        .values([(FavoritedPostIden::Unfavorited, true.into())])
+        .and_where(Expr::col(FavoritedPostIden::Id).eq(id))
+        .build_sqlx(SqliteQueryBuilder);
+    sqlx::query_with(AssertSqlSafe(sql), values)
+        .execute(&mut *conn)
+        .await?;
+    let (sql, values) = Query::update()
+        .table(PostIden::Table)
+        .values([(PostIden::Favorited, false.into())])
+        .and_where(Expr::col(PostIden::Id).eq(id))
+        .build_sqlx(SqliteQueryBuilder);
+    sqlx::query_with(AssertSqlSafe(sql), values)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Marks a post as favorited in `favorited_posts` and sets `posts.favorited`.
+/// If the post already exists in the table, its unfavorited status will be set to `false`.
+///
+/// # Arguments
+///
+/// * `pool` - The SQLite pool.
+/// * `id` - The ID of the post to mark as favorited.
+///
+/// # Returns
+///
+/// A `Result` indicating success or failure.
+pub async fn mark_post_favorited(pool: &SqlitePool, id: i64) -> Result<()> {
+    debug!("mark favorited post {id} in db");
+    let mut conn = pool.acquire().await?;
+    upsert_favorited_post(&mut conn, id).await?;
+    let (sql, values) = Query::update()
+        .table(PostIden::Table)
+        .values([(PostIden::Favorited, true.into())])
+        .and_where(Expr::col(PostIden::Id).eq(id))
+        .build_sqlx(SqliteQueryBuilder);
+    sqlx::query_with(AssertSqlSafe(sql), values)
+        .execute(&mut *conn)
         .await?;
     Ok(())
 }
@@ -898,8 +915,18 @@ mod tests {
     async fn test_get_favorites() {
         let db = setup_db().await;
         let posts = create_test_posts().await;
-        for post in posts {
-            let internal_post: PostInternal = post.try_into().unwrap();
+        let mut expected_ids = posts
+            .iter()
+            .filter(|p| p.favorited)
+            .map(|p| p.id)
+            .collect::<Vec<_>>();
+        assert!(expected_ids.len() >= 4);
+        expected_ids.sort_unstable();
+        let ascending_ids = expected_ids.clone();
+        expected_ids.reverse();
+
+        for post in &posts {
+            let internal_post: PostInternal = post.clone().try_into().unwrap();
             save_post(&db, &internal_post).await.unwrap();
         }
 
@@ -913,12 +940,29 @@ mod tests {
             page: 1,
             posts_per_page: 2,
         };
-        let (posts, _sum) = query_posts(&db, query.clone()).await.unwrap();
-        assert_eq!(posts.len(), 2);
+        let (fetched, sum) = query_posts(&db, query.clone()).await.unwrap();
+        assert_eq!(
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids[..2]
+        );
+        assert_eq!(sum as usize, expected_ids.len());
 
+        query.page = 2;
+        let (fetched, sum) = query_posts(&db, query.clone()).await.unwrap();
+        assert_eq!(
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids[2..4]
+        );
+        assert_eq!(sum as usize, expected_ids.len());
+
+        query.page = 1;
         query.reverse_order = true;
-        let (posts_rev, _sum) = query_posts(&db, query).await.unwrap();
-        assert_eq!(posts_rev.len(), 2);
+        let (fetched, sum) = query_posts(&db, query).await.unwrap();
+        assert_eq!(
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            ascending_ids[..2]
+        );
+        assert_eq!(sum as usize, expected_ids.len());
     }
 
     #[tokio::test]
@@ -930,12 +974,20 @@ mod tests {
             save_post(&db, &internal_post).await.unwrap();
 
             mark_post_favorited(&db, internal_post.id).await.unwrap();
-            let unfavorited = get_post(&db, internal_post.id).await.unwrap();
-            assert!(unfavorited.is_some());
+            let favorited = get_post(&db, internal_post.id).await.unwrap().unwrap();
+            assert!(favorited.favorited);
+            assert_eq!(
+                check_unfavorited(&db, internal_post.id).await.unwrap(),
+                Some(false)
+            );
 
             mark_post_unfavorited(&db, internal_post.id).await.unwrap();
-            let unfavorited = check_unfavorited(&db, internal_post.id).await.unwrap();
-            assert!(unfavorited.unwrap());
+            let unfavorited = get_post(&db, internal_post.id).await.unwrap().unwrap();
+            assert!(!unfavorited.favorited);
+            assert_eq!(
+                check_unfavorited(&db, internal_post.id).await.unwrap(),
+                Some(true)
+            );
         }
     }
 
@@ -991,8 +1043,14 @@ mod tests {
     async fn test_get_posts() {
         let db = setup_db().await;
         let posts = create_test_posts().await;
-        for post in posts.clone() {
-            let internal_post: PostInternal = post.try_into().unwrap();
+        let mut expected_ids = posts.iter().map(|p| p.id).collect::<Vec<_>>();
+        assert!(expected_ids.len() >= 10);
+        expected_ids.sort_unstable();
+        let ascending_ids = expected_ids.clone();
+        expected_ids.reverse();
+
+        for post in &posts {
+            let internal_post: PostInternal = post.clone().try_into().unwrap();
             save_post(&db, &internal_post).await.unwrap();
         }
 
@@ -1006,20 +1064,37 @@ mod tests {
             page: 1,
             posts_per_page: 5,
         };
-        let (fetched_posts, _sum) = query_posts(&db, query.clone()).await.unwrap();
-        assert_eq!(fetched_posts.len(), 5);
+        let (fetched, sum) = query_posts(&db, query.clone()).await.unwrap();
         assert_eq!(
-            fetched_posts[0].id,
-            posts.iter().map(|p| p.id).max().unwrap()
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids[..5]
         );
+        assert_eq!(sum as usize, expected_ids.len());
 
-        query.reverse_order = true;
-        let (fetched_posts_rev, _sum) = query_posts(&db, query).await.unwrap();
-        assert_eq!(fetched_posts_rev.len(), 5);
+        query.page = 2;
+        let (fetched, sum) = query_posts(&db, query.clone()).await.unwrap();
         assert_eq!(
-            fetched_posts_rev[0].id,
-            posts.iter().map(|p| p.id).min().unwrap()
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            expected_ids[5..10]
         );
+        assert_eq!(sum as usize, expected_ids.len());
+
+        query.page = 1;
+        query.reverse_order = true;
+        let (fetched, sum) = query_posts(&db, query.clone()).await.unwrap();
+        assert_eq!(
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            ascending_ids[..5]
+        );
+        assert_eq!(sum as usize, expected_ids.len());
+
+        query.page = 2;
+        let (fetched, sum) = query_posts(&db, query).await.unwrap();
+        assert_eq!(
+            fetched.iter().map(|p| p.id).collect::<Vec<_>>(),
+            ascending_ids[5..10]
+        );
+        assert_eq!(sum as usize, expected_ids.len());
     }
 
     #[tokio::test]
