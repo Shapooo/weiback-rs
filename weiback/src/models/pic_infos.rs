@@ -71,50 +71,116 @@ pub enum PicInfoType {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs::read_to_string, path::Path};
+    use serde_json::{from_value, json};
 
-    use serde_json::{Value, from_str, from_value, to_value};
-
-    use super::PicInfoItem;
-
-    fn get_pic_infos() -> Vec<PicInfoItem> {
-        let json_str =
-            read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/favorites.json"))
-                .unwrap();
-        let mut value: Value = from_str(&json_str).unwrap();
-        let pic_infos = value["favorites"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .filter_map(|item| {
-                if let Some(ret) = item["status"]["retweeted_status"].as_object_mut() {
-                    ret.remove("pic_infos")
-                } else {
-                    item["status"].as_object_mut().unwrap().remove("pic_infos")
-                }
-            })
-            .collect::<Vec<_>>();
-        pic_infos
-            .into_iter()
-            .flat_map(|v| {
-                let res = if let Value::Object(v) = v {
-                    Some(v.into_values())
-                } else {
-                    None
-                };
-                res.unwrap()
-            })
-            .map(|p| from_value::<PicInfoItem>(p).unwrap())
-            .collect()
-    }
+    use super::*;
+    use crate::models::PictureDefinition;
 
     #[test]
     fn pic_info_item_conversion() {
-        let pic_infos = get_pic_infos();
-        for pic_info in pic_infos {
-            let value = to_value(pic_info.clone()).unwrap();
-            let new_pic_info = from_value(value).unwrap();
-            assert_eq!(pic_info, new_pic_info);
-        }
+        // 手写小样本：字符串宽高、空串可选字段、默认 photo_tag/pic_status 与 livephoto 类型。
+        let input = json!({
+            "bmiddle": {
+                "height": "360",
+                "width": "480",
+                "url": "https://wx1.sinaimg.cn/bmiddle/pid1.jpg"
+            },
+            "large": {
+                "height": 720,
+                "width": "960",
+                "url": "https://wx1.sinaimg.cn/large/pid1.jpg"
+            },
+            "largest": {
+                "height": 1080,
+                "width": 1440,
+                "url": "https://wx1.sinaimg.cn/large/pid1.jpg"
+            },
+            "mw2000": {
+                "height": 2160,
+                "width": 2880,
+                "url": "https://wx1.sinaimg.cn/mw2000/pid1.jpg"
+            },
+            "original": {
+                "height": 2160,
+                "width": 2880,
+                "url": "https://wx1.sinaimg.cn/original/pid1.jpg"
+            },
+            "thumbnail": {
+                "height": 120,
+                "width": 160,
+                "url": "https://wx1.sinaimg.cn/thumbnail/pid1.jpg"
+            },
+            "focus_point": {
+                "height": 1.0,
+                "left": 0.5,
+                "top": 0.25,
+                "width": 2.0
+            },
+            "object_id": "",
+            "pic_id": "pid1",
+            "type": "livephoto",
+            "video": "https://f.video.weibocdn.com/video.mp4",
+            "video_hd": "",
+            "video_object_id": "video-obj-1"
+        });
+
+        let pic: PicInfoItem = from_value(input).unwrap();
+
+        assert_eq!(pic.pic_id, "pid1");
+        assert_eq!(pic.r#type, PicInfoType::Livephoto);
+        assert_eq!(pic.bmiddle.height, 360);
+        assert_eq!(pic.bmiddle.width, 480);
+        assert_eq!(
+            pic.bmiddle.url.as_str(),
+            "https://wx1.sinaimg.cn/bmiddle/pid1.jpg"
+        );
+        assert_eq!(pic.large.height, 720);
+        assert_eq!(pic.large.width, 960);
+        assert_eq!(
+            pic.large.url.as_str(),
+            "https://wx1.sinaimg.cn/large/pid1.jpg"
+        );
+        assert_eq!(
+            pic.largest.url.as_str(),
+            "https://wx1.sinaimg.cn/large/pid1.jpg"
+        );
+        assert_eq!(
+            pic.mw2000.url.as_str(),
+            "https://wx1.sinaimg.cn/mw2000/pid1.jpg"
+        );
+        assert_eq!(
+            pic.original.url.as_str(),
+            "https://wx1.sinaimg.cn/original/pid1.jpg"
+        );
+        assert_eq!(pic.thumbnail.height, 120);
+        assert_eq!(pic.thumbnail.width, 160);
+        assert_eq!(
+            pic.focus_point,
+            Some(FocusPoint {
+                height: 1.0,
+                left: 0.5,
+                top: 0.25,
+                width: 2.0,
+            })
+        );
+        assert_eq!(pic.fid, None);
+        assert_eq!(pic.object_id, None);
+        assert_eq!(pic.photo_tag, 0);
+        assert_eq!(pic.pic_status, 0);
+        assert_eq!(
+            pic.video.as_ref().map(|url| url.as_str()),
+            Some("https://f.video.weibocdn.com/video.mp4")
+        );
+        assert_eq!(pic.video_hd, None);
+        assert_eq!(pic.video_object_id.as_deref(), Some("video-obj-1"));
+
+        assert_eq!(
+            pic.get_pic_url(PictureDefinition::Large).as_str(),
+            "https://wx1.sinaimg.cn/large/pid1.jpg"
+        );
+        assert_eq!(
+            pic.get_pic_url(PictureDefinition::RealOriginal).as_str(),
+            "https://wx1.sinaimg.cn/original/pid1.jpg"
+        );
     }
 }

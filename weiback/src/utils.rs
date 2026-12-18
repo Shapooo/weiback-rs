@@ -469,13 +469,16 @@ pub fn extract_inline_pic_ids(post: &Post) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use std::path::Path;
+    use std::collections::{HashMap, HashSet};
 
-    use weibosdk_rs::mock::MockClient;
+    use url::Url;
 
-    use crate::api::{EmojiUpdateApi, FavoritesApi, ProfileStatusesApi};
-    use crate::mock::MockApi;
+    use crate::models::{
+        PicInfoDetail, PicInfoItem, PicInfoType, PictureDefinition, PictureMeta, Post, UrlStruct,
+        UrlStructItem, User,
+    };
+
+    use super::{extract_all_pic_metas, pic_url_to_filename, pic_url_to_id, pic_url_to_path_str};
 
     #[test]
     fn test_url_to_filename() {
@@ -525,89 +528,173 @@ mod tests {
         );
     }
 
-    fn create_mock_api(client: &MockClient) -> MockApi {
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        client
-            .set_favorites_response_from_file(
-                manifest_dir.join("tests/data/favorites.json").as_path(),
-            )
-            .unwrap();
-        client
-            .set_profile_statuses_response_from_file(
-                manifest_dir
-                    .join("tests/data/profile_statuses.json")
-                    .as_path(),
-            )
-            .unwrap();
-        client
-            .set_emoji_update_response_from_file(
-                manifest_dir.join("tests/data/emoji.json").as_path(),
-            )
-            .unwrap();
-        client
-            .set_web_emoticon_response_from_file(
-                manifest_dir.join("tests/data/web_emoji.json").as_path(),
-            )
-            .unwrap();
-        MockApi::new(client.clone())
-    }
-
-    async fn create_posts(api: &MockApi) -> Vec<Post> {
-        let mut posts = api.favorites(0, 20).await.unwrap();
-        posts.extend(
-            api.profile_statuses(1786055427, 0, Default::default(), 20)
-                .await
-                .unwrap(),
-        );
-        posts
-    }
-
-    #[tokio::test]
-    async fn test_extract_all_pic_metas1() {
-        let client = MockClient::new();
-        let api = create_mock_api(&client);
-        let emoji_map = api.emoji_update().await.unwrap();
-        let posts = create_posts(&api).await;
-        let set = extract_all_pic_metas(&posts, PictureDefinition::Original, Some(&emoji_map))
-            .into_iter()
-            .map(|p| pic_url_to_id(p.url()).unwrap().to_owned())
-            .collect::<HashSet<String>>();
-        let ids = posts
-            .into_iter()
-            .filter_map(|p| p.pic_ids)
-            .flatten()
-            .collect::<Vec<_>>();
-        for id in ids {
-            set.get(&id).unwrap();
+    fn sample_pic_info(id: &str) -> PicInfoItem {
+        let detail = |definition: &str| PicInfoDetail {
+            height: 100,
+            width: 200,
+            url: Url::parse(&format!("https://wx1.sinaimg.cn/{definition}/{id}.jpg")).unwrap(),
+        };
+        PicInfoItem {
+            bmiddle: detail("bmiddle"),
+            large: detail("large"),
+            fid: None,
+            focus_point: None,
+            largest: detail("largest"),
+            mw2000: detail("mw2000"),
+            original: detail("original"),
+            object_id: None,
+            photo_tag: 0,
+            pic_id: id.to_string(),
+            pic_status: 0,
+            r#type: PicInfoType::Pic,
+            thumbnail: detail("thumbnail"),
+            video: None,
+            video_object_id: None,
+            video_hd: None,
         }
     }
 
-    #[tokio::test]
-    async fn test_extract_all_pic_metas2() {
-        let client = MockClient::new();
-        let api = create_mock_api(&client);
-        let posts = create_posts(&api).await;
-        let emoji_map = api.emoji_update().await.unwrap();
+    fn sample_user(id: i64) -> User {
+        let avatar = Url::parse(&format!(
+            "https://tvax1.sinaimg.cn/crop.0.0.1.180.50/avatar_{id}.jpg"
+        ))
+        .unwrap();
+        User {
+            avatar_hd: avatar.clone(),
+            avatar_large: avatar.clone(),
+            domain: String::new(),
+            following: false,
+            follow_me: false,
+            id,
+            profile_image_url: avatar,
+            screen_name: format!("user_{id}"),
+        }
+    }
 
-        let metas = extract_all_pic_metas(&posts, PictureDefinition::Large, Some(&emoji_map));
+    fn sample_inline_url(short_url: &str, pic_id: &str) -> UrlStruct {
+        UrlStruct(vec![UrlStructItem {
+            long_url: None,
+            object_type: None,
+            ori_url: "https://example.com/article".into(),
+            page_id: None,
+            short_url: short_url.into(),
+            url_title: "article".into(),
+            url_type: Default::default(),
+            url_type_pic: None,
+            pic_ids: Some(pic_id.into()),
+            pic_infos: Some(sample_pic_info(pic_id)),
+            vip_gif: None,
+        }])
+    }
 
-        assert!(
-            !metas.is_empty(),
-            "No picture metadata was extracted, check test data files."
+    fn sample_emoji_map() -> HashMap<String, Url> {
+        HashMap::from([(
+            "[doge]".to_string(),
+            Url::parse("https://face.t.sinajs.cn/doge.png").unwrap(),
+        )])
+    }
+
+    fn meta_urls(metas: &HashSet<PictureMeta>) -> HashSet<String> {
+        metas
+            .iter()
+            .map(|meta| meta.url().as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_extract_all_pic_metas_from_handwritten_post() {
+        let post = Post {
+            id: 100,
+            text: "看 [doge] 和 https://t.cn/Ainline".into(),
+            user: Some(sample_user(7)),
+            pic_ids: Some(vec!["p1".into()]),
+            pic_infos: Some(HashMap::from([("p1".into(), sample_pic_info("p1"))])),
+            url_struct: Some(sample_inline_url("https://t.cn/Ainline", "pinline")),
+            ..Default::default()
+        };
+
+        let metas =
+            extract_all_pic_metas(&[post], PictureDefinition::Large, Some(&sample_emoji_map()));
+
+        assert_eq!(
+            metas.len(),
+            4,
+            "expected attached, avatar, emoji and inline"
+        );
+        assert_eq!(
+            meta_urls(&metas),
+            HashSet::from([
+                "https://wx1.sinaimg.cn/large/p1.jpg".to_string(),
+                "https://wx1.sinaimg.cn/large/pinline.jpg".to_string(),
+                "https://tvax1.sinaimg.cn/crop.0.0.1.180.50/avatar_7.jpg".to_string(),
+                "https://face.t.sinajs.cn/doge.png".to_string(),
+            ])
         );
 
-        let has_attached = metas
+        let inline = metas
             .iter()
-            .any(|m| matches!(m, PictureMeta::Attached { .. }));
-        let has_avatar = metas
-            .iter()
-            .any(|m| matches!(m, PictureMeta::Avatar { .. }));
-        let has_emoji = metas
-            .iter()
-            .any(|m| m.url().as_str().contains("face.t.sinajs.cn"));
+            .find(|meta| meta.url().as_str().contains("pinline"))
+            .unwrap();
+        assert!(matches!(
+            inline,
+            PictureMeta::Attached {
+                post_id: 100,
+                definition: PictureDefinition::Large,
+                ..
+            }
+        ));
+    }
 
-        assert!(has_attached, "Should extract in-post pictures");
-        assert!(has_avatar, "Should extract user avatars");
-        assert!(has_emoji, "Should extract emoji pictures");
+    #[test]
+    fn test_extract_all_pic_metas_uses_retweet_for_standalone_and_inline_target() {
+        let retweeted = Post {
+            id: 200,
+            text: "原帖 https://t.cn/Aretweet".into(),
+            user: Some(sample_user(8)),
+            pic_ids: Some(vec!["inner".into()]),
+            pic_infos: Some(HashMap::from([("inner".into(), sample_pic_info("inner"))])),
+            ..Default::default()
+        };
+        let post = Post {
+            id: 100,
+            text: "转发 //@user_8: 原帖".into(),
+            user: Some(sample_user(7)),
+            pic_ids: Some(vec!["outer".into()]),
+            pic_infos: Some(HashMap::from([("outer".into(), sample_pic_info("outer"))])),
+            url_struct: Some(sample_inline_url("https://t.cn/Aretweet", "pinline")),
+            retweeted_status: Some(Box::new(retweeted)),
+            ..Default::default()
+        };
+
+        let metas = extract_all_pic_metas(&[post], PictureDefinition::Large, None);
+
+        // 原帖（outer）自身图片不应被提取；使用转发原帖的图片与双方头像。
+        assert_eq!(
+            metas.len(),
+            4,
+            "expected inner attached, two avatars, inline"
+        );
+        assert_eq!(
+            meta_urls(&metas),
+            HashSet::from([
+                "https://wx1.sinaimg.cn/large/inner.jpg".to_string(),
+                "https://wx1.sinaimg.cn/large/pinline.jpg".to_string(),
+                "https://tvax1.sinaimg.cn/crop.0.0.1.180.50/avatar_7.jpg".to_string(),
+                "https://tvax1.sinaimg.cn/crop.0.0.1.180.50/avatar_8.jpg".to_string(),
+            ])
+        );
+
+        let inline = metas
+            .iter()
+            .find(|meta| meta.url().as_str().contains("pinline"))
+            .unwrap();
+        assert!(matches!(
+            inline,
+            PictureMeta::Attached {
+                post_id: 200,
+                definition: PictureDefinition::Large,
+                ..
+            }
+        ));
     }
 }

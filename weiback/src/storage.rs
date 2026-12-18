@@ -961,15 +961,17 @@ mod tests {
         );
 
         // Test search_users_by_screen_name_prefix
-        let Some(first_user) = users.first() else {
-            return;
-        };
-        let prefix = &first_user.screen_name[0..3];
+        let first_user = users.first().expect("fixture should contain users");
+        let prefix: String = first_user.screen_name.chars().take(3).collect();
+        assert_eq!(prefix.chars().count(), 3);
         let searched_users = storage
-            .search_users_by_screen_name_prefix(prefix)
+            .search_users_by_screen_name_prefix(&prefix)
             .await
             .unwrap();
-        assert!(!searched_users.is_empty());
+        assert!(
+            searched_users.iter().any(|user| user.id == first_user.id),
+            "search should include the fixture user used to build the prefix"
+        );
         for user in searched_users {
             assert!(
                 user.screen_name
@@ -977,6 +979,38 @@ mod tests {
                     .starts_with(&prefix.to_lowercase())
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_search_users_by_screen_name_prefix_multibyte() {
+        let storage = setup_storage().await;
+        let make_user = |id: i64, screen_name: &str| {
+            let avatar = Url::parse("https://tvax1.sinaimg.cn/avatar.jpg").unwrap();
+            User {
+                avatar_hd: avatar.clone(),
+                avatar_large: avatar.clone(),
+                domain: String::new(),
+                following: false,
+                follow_me: false,
+                id,
+                profile_image_url: avatar,
+                screen_name: screen_name.to_string(),
+            }
+        };
+        let target = make_user(1, "微博测试用户");
+        let other = make_user(2, "微信测试用户");
+        storage.save_user(&target).await.unwrap();
+        storage.save_user(&other).await.unwrap();
+
+        let prefix: String = target.screen_name.chars().take(3).collect();
+        assert_eq!(prefix, "微博测");
+        let searched = storage
+            .search_users_by_screen_name_prefix(&prefix)
+            .await
+            .unwrap();
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0].id, target.id);
+        assert_eq!(searched[0].screen_name, "微博测试用户");
     }
 
     #[tokio::test]

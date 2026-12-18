@@ -50,38 +50,66 @@ pub struct PicInfoDetail {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::read_to_string;
-    use std::path::Path;
-
-    use serde_json::{Value, from_str, from_value, to_value};
+    use serde_json::{from_value, json};
 
     use super::*;
     use crate::api::internal::page_info::PageInfoInternal;
 
-    fn create_response_str() -> String {
-        read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/favorites.json"))
-            .unwrap()
-    }
-
     #[test]
     fn page_info_conversion() {
-        let res = create_response_str();
-        let mut value: Value = from_str(&res).unwrap();
-        let posts = value["favorites"]
-            .take()
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .map(|p| p["status"].take())
-            .collect::<Vec<_>>();
-        for mut post in posts {
-            let Some(pi) = post.as_object_mut().and_then(|p| p.remove("page_info")) else {
-                continue;
-            };
-            let pi: PageInfo = from_value::<PageInfoInternal>(pi).unwrap().into();
-            let vpi = to_value(pi.clone()).unwrap();
-            let n_pi = from_value::<PageInfo>(vpi).unwrap();
-            assert_eq!(n_pi, pi);
-        }
+        // 手写小样本：字符串数字、空串转 None，以及嵌套 cards 字段合并（外层优先）。
+        let input = json!({
+            "author_id": "12345",
+            "content2": "外层内容",
+            "cards": [
+                {
+                    "content1": "卡片标题",
+                    "content2": "卡片内容应被外层覆盖",
+                    "page_title": "卡片页面",
+                    "short_url": ""
+                }
+            ],
+            "object_id": "obj-1",
+            "oid": "67890",
+            "page_pic": "https://wx1.sinaimg.cn/large/page.jpg",
+            "page_url": "",
+            "pic_info": {
+                "pic_big": {
+                    "width": "640",
+                    "height": 480,
+                    "url": "https://wx1.sinaimg.cn/large/pic.jpg"
+                }
+            },
+            "source_type": "video",
+            "type": "39",
+            "type_icon": "",
+            "unknown_field": "ignored"
+        });
+
+        let page_info: PageInfo = from_value::<PageInfoInternal>(input).unwrap().into();
+
+        assert_eq!(page_info.author_id, Some(12345));
+        assert_eq!(page_info.oid, Some(67890));
+        assert_eq!(page_info.r#type, Some(39));
+        assert_eq!(page_info.content1.as_deref(), Some("卡片标题"));
+        assert_eq!(page_info.content2.as_deref(), Some("外层内容"));
+        assert_eq!(page_info.page_title.as_deref(), Some("卡片页面"));
+        assert_eq!(page_info.object_id.as_deref(), Some("obj-1"));
+        assert_eq!(page_info.source_type.as_deref(), Some("video"));
+        assert_eq!(page_info.page_url, None);
+        assert_eq!(page_info.short_url, None);
+        assert_eq!(page_info.type_icon, None);
+        assert_eq!(
+            page_info.page_pic.unwrap().as_str(),
+            "https://wx1.sinaimg.cn/large/page.jpg"
+        );
+
+        let pic_big = page_info.pic_info.expect("pic_info should be kept").pic_big;
+        assert_eq!(pic_big.width, 640);
+        assert_eq!(pic_big.height, 480);
+        assert_eq!(
+            pic_big.url.unwrap().as_str(),
+            "https://wx1.sinaimg.cn/large/pic.jpg"
+        );
     }
 }
