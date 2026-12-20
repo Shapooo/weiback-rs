@@ -387,15 +387,20 @@ mod tests {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::Duration;
 
     use mockito::Server;
-    use tokio::sync::Notify;
+    use tokio::sync::oneshot;
     use url::Url;
 
     use super::*;
     use crate::core::task_manager::TaskManager;
     use crate::error::Error;
     use crate::models::PictureMeta;
+
+    /// Upper bound for waiting on a worker result so a stalled worker fails the
+    /// test instead of hanging it.
+    const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// Test helper: a picture download identity for a plain URL.
     fn spec(url: &Url) -> MediaSpec {
@@ -417,24 +422,21 @@ mod tests {
         let client = Client::new();
         let (handle, worker) = create_downloader(1, client, None);
 
-        let notify = Arc::new(Notify::new());
-        let notify_clone = notify.clone();
-        let callback_executed = Arc::new(AtomicBool::new(false));
-        let callback_executed_clone = callback_executed.clone();
-
+        // The callback only hands the bytes back to the test thread; all
+        // assertions happen there so a failure cannot stall the worker.
+        let (data_tx, data_rx) = oneshot::channel();
         let callback = Box::new(
             move |_ctx: Arc<TaskContext>,
                   data: Bytes|
                   -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-                let expected_data = Bytes::from(mock_body);
-                assert_eq!(data, expected_data);
-                callback_executed_clone.store(true, Ordering::SeqCst);
-                notify_clone.notify_one();
-                Box::pin(async { Ok(()) })
+                Box::pin(async move {
+                    let _ = data_tx.send(data);
+                    Ok(())
+                })
             },
         );
 
-        tokio::spawn(worker.run());
+        let worker_task = tokio::spawn(worker.run());
 
         let dummy_context = Arc::new(TaskContext {
             task_id: Some(1),
@@ -442,13 +444,25 @@ mod tests {
             settings: Default::default(),
             task_manager: Arc::new(TaskManager::new()),
         });
-        handle
-            .download_media(dummy_context, spec(&Url::parse(&url).unwrap()), callback)
-            .await
-            .unwrap();
+        let result = tokio::time::timeout(
+            WAIT_TIMEOUT,
+            handle.download_media_with_result(
+                dummy_context,
+                spec(&Url::parse(&url).unwrap()),
+                callback,
+            ),
+        )
+        .await;
+        worker_task.abort();
 
-        notify.notified().await;
-        assert!(callback_executed.load(Ordering::SeqCst));
+        result
+            .expect("timed out waiting for the download worker")
+            .expect("download should succeed");
+        let data = tokio::time::timeout(WAIT_TIMEOUT, data_rx)
+            .await
+            .expect("timed out waiting for the download callback")
+            .expect("callback dropped without delivering the downloaded bytes");
+        assert_eq!(data, Bytes::from(mock_body));
         mock.assert_async().await;
     }
 
@@ -466,13 +480,18 @@ mod tests {
         let client = Client::new();
         let (handle, worker) = create_downloader(1, client, None);
 
+        let callback_called = Arc::new(AtomicBool::new(false));
+        let callback_called_clone = callback_called.clone();
         let callback = Box::new(
-            |_: Arc<TaskContext>, _: Bytes| -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
-                panic!("Callback should not be called on network error");
+            move |_: Arc<TaskContext>,
+                  _: Bytes|
+                  -> Pin<Box<dyn Future<Output = Result<()>> + Send>> {
+                callback_called_clone.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
             },
         );
 
-        tokio::spawn(worker.run());
+        let worker_task = tokio::spawn(worker.run());
 
         let task_manager = Arc::new(TaskManager::new());
         let dummy_context = Arc::new(TaskContext {
@@ -481,19 +500,27 @@ mod tests {
             settings: Default::default(),
             task_manager: task_manager.clone(),
         });
-        handle
-            .download_media(dummy_context, spec(&url), callback)
-            .await
-            .unwrap();
+        let result = tokio::time::timeout(
+            WAIT_TIMEOUT,
+            handle.download_media_with_result(dummy_context, spec(&url), callback),
+        )
+        .await;
+        worker_task.abort();
 
-        // Allow some time for the worker to process the task
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let err = result
+            .expect("timed out waiting for the download worker")
+            .expect_err("network error should fail the download");
+        assert!(
+            !callback_called.load(Ordering::SeqCst),
+            "Callback should not be called on network error"
+        );
 
         let errors = task_manager.get_and_clear_task_errors().unwrap();
         assert_eq!(errors.len(), 1);
         match &errors[0].error_type {
             TaskErrorType::DownloadMedia(err_url) => {
                 assert_eq!(err_url, url.as_str());
+                assert_eq!(errors[0].message, err.to_string());
             }
             other => panic!("unexpected error type: {other:?}"),
         }
@@ -527,7 +554,7 @@ mod tests {
             },
         );
 
-        tokio::spawn(worker.run());
+        let worker_task = tokio::spawn(worker.run());
 
         let task_manager = Arc::new(TaskManager::new());
         let dummy_context = Arc::new(TaskContext {
@@ -536,12 +563,21 @@ mod tests {
             settings: Default::default(),
             task_manager: task_manager.clone(),
         });
-        handle
-            .download_media(dummy_context, spec(&Url::parse(&url).unwrap()), callback)
-            .await
-            .unwrap();
+        let result = tokio::time::timeout(
+            WAIT_TIMEOUT,
+            handle.download_media_with_result(
+                dummy_context,
+                spec(&Url::parse(&url).unwrap()),
+                callback,
+            ),
+        )
+        .await;
+        worker_task.abort();
 
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let err = result
+            .expect("timed out waiting for the download worker")
+            .expect_err("callback error should fail the download");
+        assert_eq!(err.to_string(), "I/O error: permission denied");
 
         let errors = task_manager.get_and_clear_task_errors().unwrap();
         assert_eq!(errors.len(), 1);
