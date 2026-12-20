@@ -1,7 +1,7 @@
 //! 用户选择框：单输入框 + 即时下拉候选（用户名前缀匹配）。
 //!
-//! 自包含 Entity：输入框、下拉状态、选中结果都在内部；父视图只负责摆放
-//! （[`UserSelector::render_input`] / [`UserSelector::render_hint`]）、读取
+//! 自包含视图（实现 `Render`）：输入框、下拉状态、选中结果都在内部；父视图把
+//! `Entity<UserSelector>` 当元素 `.child(selector.clone())` 渲染，并负责读取
 //! （[`UserSelector::resolve_uid`]）、清空（[`UserSelector::clear`]）。
 //!
 //! 解析规则（纯前端，不依赖后端改动）：
@@ -207,20 +207,19 @@ impl UserSelector {
     /// 输入框本体 + 下拉候选（`Popup` 锚在输入框下方，内容与输入框等宽）。
     /// 已选中时该位置显示选中 token（头像 + 用户名 + 淡色 UID + 清除），
     /// 不再另起提示行；× 与聚焦时的退格/删除键整体清除选中。
-    pub fn render_input(view: &Entity<Self>, cx: &App) -> AnyElement {
-        let (input, open, candidates, trigger_w, selected, selected_avatar, avatars, chip_focus) = {
-            let s = view.read(cx);
-            (
-                s.input.clone(),
-                s.open,
-                s.candidates.clone(),
-                s.trigger_w,
-                s.selected.clone(),
-                s.selected_avatar.clone(),
-                s.avatars.clone(),
-                s.chip_focus.clone(),
-            )
-        };
+    ///
+    /// 只在自身 `Render::render`（已持有 `&mut self`）中调用；不要对正在
+    /// update 的 `Entity<Self>` 调 `read`/`update`（会二次租借 panic）。
+    fn render_input(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.entity();
+        let input = self.input.clone();
+        let open = self.open;
+        let candidates = self.candidates.clone();
+        let trigger_w = self.trigger_w;
+        let selected = self.selected.clone();
+        let selected_avatar = self.selected_avatar.clone();
+        let avatars = self.avatars.clone();
+        let chip_focus = self.chip_focus.clone();
         let trigger_body: AnyElement = match (selected, selected_avatar) {
             (Some(user), Some(avatar)) => {
                 let clear_view = view.clone();
@@ -349,7 +348,7 @@ impl UserSelector {
 
     /// 提示行（无提示时为空块，方便调用方无条件 child）。
     /// 已选中不在此处复述，触发器位置已显示 token。
-    pub fn render_hint(&self, cx: &App) -> AnyElement {
+    fn render_hint(&self, cx: &App) -> AnyElement {
         if self.loading {
             return hint_line("搜索中…");
         }
@@ -369,10 +368,8 @@ impl UserSelector {
 
 impl Render for UserSelector {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = cx.entity();
-        v_flex()
-            .gap_2()
-            .child(Self::render_input(&view, cx))
-            .child(self.render_hint(cx))
+        let input = self.render_input(cx);
+        let hint = self.render_hint(cx);
+        v_flex().gap_2().w_full().child(input).child(hint)
     }
 }

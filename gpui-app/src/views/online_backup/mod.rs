@@ -245,8 +245,7 @@ impl OnlineBackupView {
             .child(
                 v_flex()
                     .gap_3()
-                    .child(UserSelector::render_input(&self.selector, cx))
-                    .child(self.selector.read(cx).render_hint(cx))
+                    .child(self.selector.clone())
                     .child(Select::new(&self.backup_type_select).w_full())
                     .child(Input::new(&self.user_pages_input))
                     .child(

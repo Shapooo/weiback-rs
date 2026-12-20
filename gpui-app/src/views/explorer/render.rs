@@ -23,7 +23,6 @@ use gpui_kit::{AppContext as _, *};
 use gpui_kit_assets::IconName as AssetIconName;
 
 use crate::components::post_card::PostCardView;
-use crate::components::user_selector::UserSelector;
 use crate::views::common::is_wide;
 
 impl ExplorerView {
@@ -221,11 +220,7 @@ impl ExplorerView {
     ///   右侧 inline 居中，填掉原来的右侧空白。
     /// - 窄屏单列堆叠：全宽无右侧空白，天然合理。
     fn render_filter_fields(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let user_field = UserSelector::render_input(&self.selector, cx);
-        let user_cell = v_flex()
-            .gap_1()
-            .child(user_field)
-            .child(self.selector.read(cx).render_hint(cx));
+        let user_cell = self.selector.clone();
         let search_field = Input::new(&self.search_input).pl_0().prefix(
             div().w(px(90.)).child(
                 Select::new(&self.search_mode_select)
