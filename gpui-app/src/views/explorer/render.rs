@@ -106,7 +106,6 @@ impl ExplorerView {
         }
         if let (Some(lb), Some(focus)) = (self.lightbox.clone(), self.lightbox_focus.clone()) {
             let v = view.clone();
-            let wh = window.window_handle();
             stack = stack.child(
                 Dialog::new(cx)
                     .open(true)
@@ -114,9 +113,9 @@ impl ExplorerView {
                     .layer(1, true)
                     .close_on_escape(true)
                     .close_on_backdrop_press(true)
-                    .on_open_change(move |open, _, _, cx: &mut App| {
+                    .on_open_change(move |open, _, window, cx: &mut App| {
                         if !open {
-                            Self::close_lightbox(&v, wh, cx);
+                            Self::close_lightbox(&v, window, cx);
                         }
                     })
                     .backdrop(
@@ -126,11 +125,15 @@ impl ExplorerView {
                             .into_any_element(),
                     )
                     .popup(
+                        // 与预览弹窗一致：occlude 身后 backdrop 的 hitbox，
+                        // 否则点图片本体在 mouse-down 冒泡就被 backdrop 关掉，
+                        // stage 的点击（关闭/livephoto 停播重播/缩放拖拽）收不到。
                         div()
                             .flex()
                             .items_center()
                             .justify_center()
                             .p_4()
+                            .occlude()
                             .child(lb.into_any_element()),
                     ),
             );

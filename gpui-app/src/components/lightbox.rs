@@ -26,8 +26,10 @@ use super::post_card::attached_id;
 use super::video_player::VideoPlayer;
 use crate::backend::{BackendClient, GetVideoPath};
 
-/// 灯箱关闭回调（图片点击，由父视图清状态）。
-pub type OnLightboxClose = Rc<dyn Fn(&mut App)>;
+/// 灯箱关闭回调（图片点击，由父视图清状态并回收纹理）。
+/// 用真实 `&mut Window` 而非窗口句柄：同步事件回调里窗口已从 `cx.windows` 取出，
+/// `window_handle.update` 必然失败。
+pub type OnLightboxClose = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// 解码输出的长边上限：灯箱最大也就千把像素，再大只是白吃内存与带宽。
 const VIDEO_MAX_EDGE: u32 = 1280;
@@ -118,9 +120,14 @@ impl LightboxView {
         cx.notify();
     }
 
-    fn close(&self, cx: &mut App) {
-        if let Some(cb) = &self.on_close {
-            cb(cx);
+    /// 关闭灯箱：触发父视图关闭回调。
+    ///
+    /// 关联函数且以 `&Entity` 调用：调用点在 `on_mouse_up` 的 `up_view.update`
+    /// 释放租借之后；父视图的回调会再次 `lb.update` 回收纹理，嵌套更新会 panic。
+    fn close(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let cb = view.read(cx).on_close.clone();
+        if let Some(cb) = cb {
+            cb(window, cx);
         }
     }
 
@@ -365,21 +372,29 @@ impl Render for LightboxView {
                 });
             })
             .on_mouse_up(MouseButton::Left, move |_, window, cx: &mut App| {
-                up_view.update(cx, |v, cx| {
+                let should_close = up_view.update(cx, |v, cx| {
                     let moved = v.drag.as_ref().is_some_and(|d| d.moved);
                     v.drag = None;
                     if moved {
                         cx.notify();
+                        false
                     } else if v.is_playing() {
                         // 播放中：点一下回封面（不关闭）
                         v.stop_playback(window, cx);
+                        false
                     } else if v.can_play() {
                         // livephoto：点一下开始播放（不关闭）
                         v.start_playback(cx);
+                        false
                     } else {
-                        v.close(cx);
+                        true
                     }
                 });
+                // 关闭回调会再次 `lb.update` 回收纹理，必须在本次 update 结束、
+                // LightboxView 租借归还之后再触发。
+                if should_close {
+                    Self::close(&up_view, window, cx);
+                }
             })
             .child(stage_inner)
             .into_any_element()

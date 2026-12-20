@@ -304,8 +304,8 @@ impl ExplorerView {
         let focus = cx.focus_handle();
         let entity = cx.new(|cx| {
             let mut lb = LightboxView::new(image, cx);
-            lb.set_on_close(Rc::new(move |cx| {
-                Self::close_lightbox(&close_view, wh, cx);
+            lb.set_on_close(Rc::new(move |window, cx| {
+                Self::close_lightbox(&close_view, window, cx);
             }));
             lb
         });
@@ -320,14 +320,16 @@ impl ExplorerView {
     }
 
     /// 关闭灯箱并把焦点还给预览（预览若还在；图片点击与 ESC/背景关闭共用）。
-    fn close_lightbox(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
-        let preview_focus = view.read(cx).preview_focus.clone();
+    fn close_lightbox(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let (preview_focus, lightbox) = {
+            let v = view.read(cx);
+            (v.preview_focus.clone(), v.lightbox.clone())
+        };
         // 先丢纹理再清状态：原图 / 视频帧的 RGBA 常驻即泄漏（框架资产缓存无淘汰）。
-        // 需要 Window 才能 `drop_image`，所以借窗口句柄做一次（不依赖窗口还开着）。
-        if let Some(lb) = view.read(cx).lightbox.clone() {
-            let _ = wh.update(cx, |_, window, cx| {
-                lb.update(cx, |l, cx| l.evict_all_textures(window, cx));
-            });
+        // 这里已经拿到真实窗口（回调参数），不再绕 `window_handle.update`：同步事件
+        // 派发中窗口已从 `cx.windows` 取出，那个 update 必然返回 Err（纹理/聚焦静默失效）。
+        if let Some(lb) = lightbox {
+            lb.update(cx, |l, cx| l.evict_all_textures(window, cx));
         }
         view.update(cx, |v, cx| {
             v.lightbox = None;
@@ -335,9 +337,7 @@ impl ExplorerView {
             cx.notify();
         });
         if let Some(focus) = preview_focus {
-            let _ = wh.update(cx, |_, window, cx| {
-                window.focus(&focus, cx);
-            });
+            window.focus(&focus, cx);
         }
     }
 }
