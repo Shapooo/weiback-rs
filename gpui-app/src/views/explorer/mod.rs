@@ -48,6 +48,22 @@ const PREVIEW_MAX_WIDTH_PX: f32 = 880.0;
 const PREVIEW_H_MARGIN_PX: f32 = 80.0;
 const PREVIEW_MIN_WIDTH_PX: f32 = 320.0;
 
+/// 经窗口句柄操作窗口，失败时留日志而不是用 `let _ =` 静默吞掉。
+///
+/// 同步事件派发/窗口更新栈内窗口已从 `cx.windows` 取出，这里会返回 Err
+/// （表现为提示/聚焦静默失效，见 `docs/ai/gpui.md` 第 4 条）；能拿到回调的
+/// `&mut Window` 时应优先直接用它。
+fn update_window(
+    wh: gpui_kit::AnyWindowHandle,
+    cx: &mut App,
+    action: &str,
+    f: impl FnOnce(&mut Window, &mut App),
+) {
+    if let Err(err) = wh.update(cx, |_, window, cx| f(window, cx)) {
+        warn!("{action}: window update failed: {err}");
+    }
+}
+
 pub struct ExplorerView {
     monitor: Entity<TaskMonitor>,
     selector: Entity<UserSelector>,
@@ -218,7 +234,7 @@ impl ExplorerView {
             Ok(n) => Self::run_query(view, n.clamp(1, total), wh, cx),
             Err(_) => {
                 warn!("jump to page rejected: {raw:?}");
-                let _ = wh.update(cx, |_, window, cx| {
+                update_window(wh, cx, "跳页失败提示", |window, cx| {
                     notify_error(window, cx, "跳页失败", "请输入有效的页码");
                 });
             }
@@ -235,7 +251,7 @@ impl ExplorerView {
         match view.read(cx).collect_filters(cx) {
             Ok(filters) => execute_query(view.clone(), filters, page, wh, cx),
             Err(msg) => {
-                let _ = wh.update(cx, |_, window, cx| {
+                update_window(wh, cx, "刷新失败提示", |window, cx| {
                     notify_error(window, cx, "刷新失败", &msg);
                 });
             }
@@ -288,7 +304,7 @@ impl ExplorerView {
             v.preview_focus = Some(focus.clone());
             cx.notify();
         });
-        let _ = wh.update(cx, |_, window, cx| {
+        update_window(wh, cx, "聚焦预览弹窗", |window, cx| {
             window.focus(&focus, cx);
         });
     }
@@ -314,7 +330,7 @@ impl ExplorerView {
             v.lightbox_focus = Some(focus.clone());
             cx.notify();
         });
-        let _ = wh.update(cx, |_, window, cx| {
+        update_window(wh, cx, "聚焦灯箱", |window, cx| {
             window.focus(&focus, cx);
         });
     }
@@ -354,7 +370,7 @@ impl ExplorerView {
             Ok(filters) => execute_query(view.clone(), filters, page, window_handle, cx),
             Err(msg) => {
                 warn!("query rejected: {msg}");
-                let _ = window_handle.update(cx, |_, window, cx| {
+                update_window(window_handle, cx, "查询失败提示", |window, cx| {
                     notify_error(window, cx, "查询失败", &msg);
                 });
             }
@@ -367,7 +383,7 @@ impl ExplorerView {
             Ok(f) => f,
             Err(msg) => {
                 warn!("export rejected: {msg}");
-                let _ = wh.update(cx, |_, window, cx| {
+                update_window(wh, cx, "导出失败提示", |window, cx| {
                     notify_error(window, cx, "导出失败", &msg);
                 });
                 return;
@@ -385,7 +401,7 @@ impl ExplorerView {
                 Ok(Ok(Some(mut paths))) if !paths.is_empty() => paths.remove(0),
                 _ => {
                     cx.update(|cx| {
-                        let _ = wh.update(cx, |_, window, cx| {
+                        update_window(wh, cx, "取消导出提示", |window, cx| {
                             notify_info(window, cx, "已取消导出");
                         });
                     });
@@ -417,7 +433,7 @@ impl ExplorerView {
             Ok(f) => f.to_batch_query(),
             Err(msg) => {
                 warn!("rebackup rejected: {msg}");
-                let _ = wh.update(cx, |_, window, cx| {
+                update_window(wh, cx, "重备份启动失败提示", |window, cx| {
                     notify_error(window, cx, "任务启动失败", &msg);
                 });
                 return;
@@ -439,9 +455,14 @@ impl ExplorerView {
             Ok(f) => f.to_batch_query(),
             Err(msg) => {
                 warn!("rebackup-missing rejected: {msg}");
-                let _ = wh.update(cx, |_, window, cx| {
-                    notify_error(window, cx, "任务启动失败", &msg);
-                });
+                update_window(
+                    wh,
+                    cx,
+                    "缺失图重备份启动失败提示",
+                    |window, cx| {
+                        notify_error(window, cx, "任务启动失败", &msg);
+                    },
+                );
                 return;
             }
         };
