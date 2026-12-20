@@ -239,18 +239,17 @@ impl ExplorerView {
     }
 
     /// 删除单卡后刷新当前页（卡片经 `on_deleted` 回调）。
-    pub(crate) fn refresh_current(
-        view: &Entity<Self>,
-        wh: gpui_kit::AnyWindowHandle,
-        cx: &mut App,
-    ) {
+    /// 回调在 `spawn_call` 的 `on_result` 里（本身已在 `window_handle.update` 内），
+    /// 提示与后续查询都用回调给的真实窗口，不绕同步事件里必败的 `window_handle.update`。
+    pub(crate) fn refresh_current(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let page = view.read(cx).page;
         match view.read(cx).collect_filters(cx) {
-            Ok(filters) => execute_query(view.clone(), filters, page, wh, cx),
+            Ok(filters) => {
+                execute_query(view.clone(), filters, page, window.window_handle(), cx);
+            }
             Err(msg) => {
-                update_window(wh, cx, "刷新失败提示", |window, cx| {
-                    notify_error(window, cx, "刷新失败", &msg);
-                });
+                warn!("refresh rejected: {msg}");
+                notify_error(window, cx, "刷新失败", &msg);
             }
         }
     }
@@ -280,13 +279,13 @@ impl ExplorerView {
                 usize::MAX,
                 true,
                 CardCallbacks {
-                    on_deleted: Some(Rc::new(move |_c, wh, cx| {
+                    on_deleted: Some(Rc::new(move |_c, window, cx| {
                         del_view.update(cx, |v, cx| {
                             v.preview = None;
                             v.preview_focus = None;
                             cx.notify();
                         });
-                        ExplorerView::refresh_current(&del_view, wh, cx);
+                        ExplorerView::refresh_current(&del_view, window, cx);
                     })),
                     on_image: Some(Rc::new(move |image, window, cx| {
                         ExplorerView::open_lightbox(&img_view, image, window, cx);

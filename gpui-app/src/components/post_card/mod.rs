@@ -44,8 +44,10 @@ use crate::components::rich_text;
 use crate::components::user_avatar::UserAvatar;
 use crate::media::image_loader::ImageLoadObserver;
 
-/// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
-pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
+/// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。传回调的真实窗口
+/// （`delete_post` 的 `on_result` 已处于 `window_handle.update` 内，再嵌套
+/// `AnyWindowHandle::update` 会失败，见 `docs/ai/gpui.md` 第 4 条）。
+pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, &mut Window, &mut App)>;
 /// 缩略图 / 内嵌图点击：父视图打开灯箱。传回调的真实窗口（同步事件派发中
 /// 窗口已从 `cx.windows` 取出，`AnyWindowHandle::update` 会失败，见 `docs/ai/gpui.md` 第 4 条）。
 pub type OnImage = Rc<dyn Fn(AttachedImage, &mut Window, &mut App)>;

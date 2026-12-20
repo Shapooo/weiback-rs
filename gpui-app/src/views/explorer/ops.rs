@@ -48,8 +48,8 @@ pub(crate) fn execute_query(
                     return;
                 }
                 let refresh_view = done.clone();
-                let on_deleted: OnDeleted = Rc::new(move |_card, wh, cx| {
-                    ExplorerView::refresh_current(&refresh_view, wh, cx);
+                let on_deleted: OnDeleted = Rc::new(move |_card, window, cx| {
+                    ExplorerView::refresh_current(&refresh_view, window, cx);
                 });
                 let img_view = done.clone();
                 let on_image: OnImage = Rc::new(move |image, window, cx| {

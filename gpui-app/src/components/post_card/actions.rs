@@ -83,7 +83,7 @@ pub(super) fn delete_post(
                 info!("post deleted: id={id} deep={deep}");
                 notify_success(window, cx, "帖子已删除");
                 if let Some(cb) = on_deleted {
-                    cb(weak, wh, cx);
+                    cb(weak, window, cx);
                 }
             }
             Err(e) => {
