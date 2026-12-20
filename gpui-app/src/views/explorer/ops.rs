@@ -52,12 +52,12 @@ pub(crate) fn execute_query(
                     ExplorerView::refresh_current(&refresh_view, wh, cx);
                 });
                 let img_view = done.clone();
-                let on_image: OnImage = Rc::new(move |image, wh, cx| {
-                    ExplorerView::open_lightbox(&img_view, image, wh, cx);
+                let on_image: OnImage = Rc::new(move |image, window, cx| {
+                    ExplorerView::open_lightbox(&img_view, image, window, cx);
                 });
                 let pv_view = done.clone();
-                let on_preview: OnPreview = Rc::new(move |card, wh, cx| {
-                    ExplorerView::open_preview(&pv_view, card, wh, cx);
+                let on_preview: OnPreview = Rc::new(move |card, window, cx| {
+                    ExplorerView::open_preview(&pv_view, card, window, cx);
                 });
                 done.update(cx, |v, cx| {
                     v.total_items = paged.total_items;

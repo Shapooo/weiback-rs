@@ -268,7 +268,7 @@ impl ExplorerView {
     pub(crate) fn open_preview(
         view: &Entity<Self>,
         card: WeakEntity<PostCardView>,
-        wh: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
         cx: &mut App,
     ) {
         let Some(data) = card.update(cx, |c, _| c.card_data()).ok() else {
@@ -291,8 +291,8 @@ impl ExplorerView {
                         });
                         ExplorerView::refresh_current(&del_view, wh, cx);
                     })),
-                    on_image: Some(Rc::new(move |image, wh, cx| {
-                        ExplorerView::open_lightbox(&img_view, image, wh, cx);
+                    on_image: Some(Rc::new(move |image, window, cx| {
+                        ExplorerView::open_lightbox(&img_view, image, window, cx);
                     })),
                     on_preview: None,
                 },
@@ -304,16 +304,16 @@ impl ExplorerView {
             v.preview_focus = Some(focus.clone());
             cx.notify();
         });
-        update_window(wh, cx, "聚焦预览弹窗", |window, cx| {
-            window.focus(&focus, cx);
-        });
+        // 同步事件派发中窗口已从 `cx.windows` 取出，不能用 `window_handle.update`
+        // （必然返回 Err，focus trap 不生效）；直接用回调给的真实窗口聚焦。
+        window.focus(&focus, cx);
     }
 
     /// 打开灯箱：按附图建全量加载视图（`layer 1`，焦点入 trap；关闭时焦点回到预览）。
     pub(crate) fn open_lightbox(
         view: &Entity<Self>,
         image: AttachedImage,
-        wh: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
         cx: &mut App,
     ) {
         let close_view = view.clone();
@@ -330,9 +330,8 @@ impl ExplorerView {
             v.lightbox_focus = Some(focus.clone());
             cx.notify();
         });
-        update_window(wh, cx, "聚焦灯箱", |window, cx| {
-            window.focus(&focus, cx);
-        });
+        // 同 `open_preview`：用真实窗口直接聚焦，不绕 `window_handle.update`。
+        window.focus(&focus, cx);
     }
 
     /// 关闭灯箱并把焦点还给预览（预览若还在；图片点击与 ESC/背景关闭共用）。

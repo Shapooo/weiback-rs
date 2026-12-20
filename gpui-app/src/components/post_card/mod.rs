@@ -46,10 +46,11 @@ use crate::media::image_loader::ImageLoadObserver;
 
 /// 删除成功后刷新列表：父视图传入（弱引用调回刷新当前页）。
 pub type OnDeleted = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
-/// 缩略图 / 内嵌图点击：父视图打开灯箱。
-pub type OnImage = Rc<dyn Fn(AttachedImage, gpui_kit::AnyWindowHandle, &mut App)>;
+/// 缩略图 / 内嵌图点击：父视图打开灯箱。传回调的真实窗口（同步事件派发中
+/// 窗口已从 `cx.windows` 取出，`AnyWindowHandle::update` 会失败，见 `docs/ai/gpui.md` 第 4 条）。
+pub type OnImage = Rc<dyn Fn(AttachedImage, &mut Window, &mut App)>;
 /// 卡片点击：收起态整卡可点 → 父视图打开预览弹窗（展开态不挂）。
-pub type OnPreview = Rc<dyn Fn(WeakEntity<PostCardView>, gpui_kit::AnyWindowHandle, &mut App)>;
+pub type OnPreview = Rc<dyn Fn(WeakEntity<PostCardView>, &mut Window, &mut App)>;
 
 /// 建卡回调组（宫格 / 预览共用装配，见 [`PostCardView::assembled`]）。
 pub struct CardCallbacks {
@@ -218,11 +219,11 @@ impl PostCardView {
     pub(crate) fn fire_on_image(
         view: &Entity<Self>,
         image: AttachedImage,
-        wh: gpui_kit::AnyWindowHandle,
+        window: &mut Window,
         cx: &mut App,
     ) {
         if let Some(cb) = view.read(cx).on_image.clone() {
-            cb(image, wh, cx);
+            cb(image, window, cx);
         }
     }
 
@@ -254,7 +255,7 @@ impl PostCardView {
                     AttachedImage::Normal {
                         id: pic_id.to_string(),
                     },
-                    window.window_handle(),
+                    window,
                     cx,
                 );
             }),
@@ -429,8 +430,7 @@ impl PostCardView {
         }
     }
 
-    fn render_thumbnails(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let wh = window.window_handle();
+    fn render_thumbnails(&self, cx: &mut Context<Self>) -> AnyElement {
         let on_image = self.on_image.clone();
         // 点击缩略图 → 灯箱（[`isolated`] 截停，只有点击图片之外才展开卡片）。
         let clickable = |id: String, image: &AttachedImage, inner: AnyElement| match &on_image {
@@ -440,8 +440,8 @@ impl PostCardView {
                 div()
                     .id(id)
                     .cursor_pointer()
-                    .on_click(isolated(move |_, _, cx: &mut App| {
-                        cb(image.clone(), wh, cx);
+                    .on_click(isolated(move |_, window, cx: &mut App| {
+                        cb(image.clone(), window, cx);
                     }))
                     .child(inner)
                     .into_any_element()
@@ -550,7 +550,7 @@ impl Render for PostCardView {
             );
         }
         if !self.images.is_empty() {
-            card = card.child(self.render_thumbnails(window, cx));
+            card = card.child(self.render_thumbnails(cx));
         }
         let el = card.into_any_element();
         // 收起态整卡可点展开（头像/正文/空白冒泡到这里；子树交互经
@@ -567,7 +567,7 @@ impl Render for PostCardView {
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg).rounded(hover_radius))
                 .on_click(move |_, window, cx: &mut App| {
-                    cb(weak.clone(), window.window_handle(), cx);
+                    cb(weak.clone(), window, cx);
                 })
                 .child(el)
                 .into_any_element();
