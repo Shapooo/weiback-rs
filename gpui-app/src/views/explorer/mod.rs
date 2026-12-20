@@ -115,8 +115,11 @@ impl ExplorerView {
                   event: &InputEvent,
                   cx: &mut Context<Self>| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
+                    // 订阅回调由 `invoke_subscriber*` 以 `subscriber.update` 形式调用，
+                    // 回调期间 Self 已被租借：直接 `cx.entity().read/update` 会二次租借
+                    // panic。延迟到本轮 effect 结束（实体与窗口都已归还）再执行跳页。
                     let view = cx.entity();
-                    Self::jump_to_page(&view, jump_wh, cx);
+                    cx.defer(move |cx| Self::jump_to_page(&view, jump_wh, cx));
                 }
             },
         ));
