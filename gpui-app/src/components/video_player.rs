@@ -6,9 +6,10 @@
 //!    “这一刻有帧吗”（`Player::tick`）。节拍本身在 `weiback-player` 里 ——
 //!    将来换成音频主时钟 / 追帧丢帧，这里一行都不用改；**暂停就是不再 tick**。
 //! 2. **纹理**：每帧包成 `RenderImage`（单帧、RGBA 直传，不编码）。
-//! 3. **回收**：换帧后把上一帧 `window.drop_image()` 掉。gpui-pre 的纹理走
-//!    `sprite_atlas`，**没有淘汰机制**，不手动收就是显存泄漏
-//!    （灯箱原图已经踩过一次，见 `evict_cached_image`）。
+//! 3. **回收**：换帧时在 `advance` 里通过 `cx.drop_image(old, None)`（`Context` 解引用到
+//!    `App`，无需 `Window`）把旧帧交还框架；`release` 再回收当前帧。
+//!    gpui-pre 的纹理对已释放的 `RenderImage` 虽有弱引用回收，但不应依赖这条
+//!    隐含路径，显式 `drop_image` 才是确定的释放契约。
 //! 4. **重绘**：它必须是**真正的 view**（实现 [`Render`]，由灯箱 `.child(player)`
 //!    插进元素树）。gpui 的重绘判定只认 dispatch tree 里的 view
 //!    （`prepaint_view` 登记 view 节点，`mark_view_dirty` 沿 view 路径上溯），
@@ -52,8 +53,6 @@ pub struct VideoPlayer {
     player: Player,
     /// 当前要画的帧纹理。
     current: Option<Arc<RenderImage>>,
-    /// 上一帧纹理，等下一次 `render` 时回收（没有 `Window` 拿不到 `drop_image`）。
-    stale: Option<Arc<RenderImage>>,
     /// 帧间隔：只用于给 `RenderImage` 的 `Delay` 占位，**不参与节拍**。
     frame_period: Duration,
     /// 灯箱给的画布约束（`set_stage` 写入）。
@@ -76,7 +75,6 @@ impl VideoPlayer {
         let mut this = Self {
             player,
             current: None,
-            stale: None,
             frame_period,
             stage: Stage::default(),
             frames: 0,
@@ -144,7 +142,11 @@ impl VideoPlayer {
             Poll::Frame(frame) => {
                 let (width, height) = frame.size();
                 if let Some(texture) = frame_to_render_image(frame, self.frame_period) {
-                    self.stale = self.current.replace(texture);
+                    if let Some(old) = self.current.replace(texture) {
+                        // 走 `App::drop_image`：内部会处理“仍在当前帧/下一帧绘制中”
+                        // 的情况（标 `evict_when_inactive`，待不再绘制再删 atlas tile）。
+                        cx.drop_image(old, None);
+                    }
                     self.frames += 1;
                     if self.frames == 1 {
                         // 首帧日志 = “解码器真的出帧了”的判据：看到它就说明剩下的
@@ -169,12 +171,9 @@ impl VideoPlayer {
         }
     }
 
-    /// 丢弃所有纹理（回封面/关灯箱时调用）。`current` 也要 drop，否则残留一张原图大小的纹理。
+    /// 丢弃当前纹理（回封面/关灯箱时调用）。`current` 也要 drop，否则残留一张原图大小的纹理。
     pub fn release(&mut self, window: &mut Window) {
-        for texture in [self.current.take(), self.stale.take()]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(texture) = self.current.take() {
             let _ = window.drop_image(texture);
         }
     }
@@ -185,12 +184,7 @@ impl Render for VideoPlayer {
     ///
     /// 这里**必须**是真 view 的 `render`（而不是普通方法）：`advance()` 里的
     /// `cx.notify()` 只有对 dispatch tree 里的 view 才会换来一次重绘。
-    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // 上一帧到这里才回收：此刻它已经被新帧替换，不再被绘制。
-        if let Some(old) = self.stale.take() {
-            let _ = window.drop_image(old);
-        }
-
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         match self.current.clone() {
             Some(texture) => {
                 let size = texture.size(0);
