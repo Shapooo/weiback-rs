@@ -39,7 +39,31 @@
 `window.drop_image(old)`（需要 `&mut Window`，所以在 `render` 里回收上一帧，`stale` 槽）
 或 `ImageSource::Image(..).remove_asset(cx)`（灯箱原图用这个）。
 
-**3）`AsyncApp` 是 `!Send`。**
+**4）禁止嵌套 `Entity::update`（同一 entity 二次租借直接 panic）。**
+
+`Entity::update` 期间该 entity 被 lease 住；在它的回调或 `&mut self, cx: &mut Context<Self>`
+方法里再对**同一个** entity 调 `view.update(cx, ..)` / `cx.entity().update(cx, ..)`
+（包括经 `ui_bridge::submit_task_action` 间接调用）会 panic：
+`cannot update <T> while it is already being updated`（`entity_map.rs` `double_lease_panic`）。
+点击类 handler 统一写成关联函数 `fn foo(view: &Entity<Self>, wh: AnyWindowHandle, window: &mut Window, cx: &mut App)`，
+`on_click(move |_, window, cx: &mut App| Self::foo(&view, wh, window, cx))` 直接调：
+读状态用 `view.read(cx)` 并在同一条语句/块里取完 owned 值释放借用，写状态只在最外层
+`view.update(cx, ..)` 一次（`submit_task_action` 内部已负责置忙/清忙的 update）。
+`render` 里闭包捕获的 `cx.entity()` 只能给**延迟执行**的回调（`on_click` / `spawn`）用，不能在 `render` 当场 update。
+
+同样的 lease 也罩住 `cx.subscribe` / `cx.observe` / `cx.listener` 的回调：它们由
+`invoke_subscriber*` / `invoke_observer*` / `invoke_listener` 以 `subscriber.update(...)` 形式调用，
+所以回调里拿 `cx.entity()` 再 `view.read(cx)` / `view.update(cx)` 同样会 panic；
+回调里只能直接改 `&mut Self` 字段、`cx.notify()`，或起延迟任务（`spawn_call` / `cx.spawn`）。
+`WeakEntity::update` 返回 `Result`（实体已销毁或失败返回 `Err`），只有强 `Entity::update`
+才 panic；但强 entity 若正处于某个 update 中同样 panic。
+
+另外，事件回调（`on_click` / `on_mouse_*`）执行时当前窗口已从 `cx.windows` 取出：
+此时对**同一窗口**调 `window_handle.update(cx, ..)` 会返回 `Err("window not found")`
+（被 `let _ =` 吞掉，表现为提示/聚焦/清理静默不生效）；要操作窗口请用回调给你的
+`&mut Window`，或 `window.defer(cx, ..)` / 已 spawn 的异步回调里再 update。
+
+**5）`AsyncApp` 是 `!Send`。**
 
 不能丢进 `tokio::spawn`。方向是反的：tokio 侧算完 → 事件通道 → 前台 `cx.spawn` 里 `cx.update(..)`。
 `AnyWindowHandle` 是 `Copy + Send`，可以跨线程带走，再 `handle.update(cx, ..)` 回前台。

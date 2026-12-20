@@ -90,18 +90,26 @@ impl OnlineBackupView {
 }
 
 impl OnlineBackupView {
-    /// 用户备份按钮逻辑：解析用户与页数 → Actor 入队 → 上屏。闭包里只调它。
+    /// 用户备份按钮逻辑：解析用户与页数 → Actor 入队 → 上屏。
+    ///
+    /// 关联函数而非 `&mut self` 方法：调用方在 `on_click` 里不能先 `view.update`，
+    /// 否则内部 `submit_task_action` 再 update 同一实体直接 panic（嵌套租借）。
     fn start_user_backup(
-        &mut self,
+        view: &Entity<Self>,
         window_handle: gpui_kit::AnyWindowHandle,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         // 选择器内同步解析：选中 → id；无选中纯数字 → UID；
         // 空 → 回退登录用户；无选中非数字 → 拦截。
-        let resolved = self.selector.read(cx).resolve_uid(cx);
-        let backup_type = backup_type_at(self.backup_type_idx);
-        let num_pages = match parse_pages(&self.user_pages_input.read(cx).value()) {
+        let (resolved, backup_type, raw_pages) = {
+            let this = view.read(cx);
+            let resolved = this.selector.read(cx).resolve_uid(cx);
+            let backup_type = backup_type_at(this.backup_type_idx);
+            let raw_pages = this.user_pages_input.read(cx).value().to_string();
+            (resolved, backup_type, raw_pages)
+        };
+        let num_pages = match parse_pages(&raw_pages) {
             Ok(n) => n,
             Err(msg) => {
                 warn!("backup user rejected (pages): {msg}");
@@ -117,7 +125,6 @@ impl OnlineBackupView {
                 return;
             }
         };
-        let view = cx.entity();
         match uid_opt {
             Some(uid) => {
                 let request = TaskRequest::BackupUser(BackupUserPostsOptions {
@@ -126,7 +133,7 @@ impl OnlineBackupView {
                     backup_type,
                 });
                 submit_task_action(
-                    &view,
+                    view,
                     window_handle,
                     cx,
                     request,
@@ -181,14 +188,15 @@ impl OnlineBackupView {
         }
     }
 
-    /// 收藏备份按钮逻辑。闭包里只调它。
+    /// 收藏备份按钮逻辑。
     fn start_fav_backup(
-        &mut self,
+        view: &Entity<Self>,
         window_handle: gpui_kit::AnyWindowHandle,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
-        let num_pages = match parse_pages(&self.fav_pages_input.read(cx).value()) {
+        let raw_pages = view.read(cx).fav_pages_input.read(cx).value().to_string();
+        let num_pages = match parse_pages(&raw_pages) {
             Ok(n) => n,
             Err(msg) => {
                 warn!("backup favorites rejected (pages): {msg}");
@@ -198,7 +206,7 @@ impl OnlineBackupView {
         };
         let request = TaskRequest::BackupFavorites(BackupFavoritesOptions { num_pages });
         submit_task_action(
-            &cx.entity(),
+            view,
             window_handle,
             cx,
             request,
@@ -207,15 +215,15 @@ impl OnlineBackupView {
         );
     }
 
-    /// 取消已备份收藏按钮逻辑。闭包里只调它。
+    /// 取消已备份收藏按钮逻辑。
     fn cancel_favorites(
-        &mut self,
+        view: &Entity<Self>,
         window_handle: gpui_kit::AnyWindowHandle,
-        cx: &mut Context<Self>,
+        cx: &mut App,
     ) {
         let request = TaskRequest::UnfavoritePosts;
         submit_task_action(
-            &cx.entity(),
+            view,
             window_handle,
             cx,
             request,
@@ -248,7 +256,7 @@ impl OnlineBackupView {
                             .label(busy_label(busy, "开始备份"))
                             .disabled(busy)
                             .on_click(move |_, window, cx: &mut App| {
-                                v.update(cx, |v, cx| v.start_user_backup(wh, window, cx));
+                                Self::start_user_backup(&v, wh, window, cx);
                             }),
                     ),
             )
@@ -280,8 +288,7 @@ impl OnlineBackupView {
                             .label(busy_label(fav_busy, "开始备份"))
                             .disabled(fav_busy)
                             .on_click(move |_, window, cx: &mut App| {
-                                fav_view
-                                    .update(cx, |v, cx| v.start_fav_backup(fav_window, window, cx));
+                                Self::start_fav_backup(&fav_view, fav_window, window, cx);
                             }),
                     )
                     .child(
@@ -290,7 +297,7 @@ impl OnlineBackupView {
                             .label(busy_label(unfav_busy, "取消已备份收藏"))
                             .disabled(unfav_busy)
                             .on_click(move |_, _, cx: &mut App| {
-                                unfav_view.update(cx, |v, cx| v.cancel_favorites(unfav_window, cx));
+                                Self::cancel_favorites(&unfav_view, unfav_window, cx);
                             }),
                     ),
             )
