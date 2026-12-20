@@ -123,19 +123,22 @@ impl ExplorerView {
             lightbox_focus: None,
             _subs: Vec::new(),
         };
-        let jump_wh = window.window_handle();
-        this._subs.push(cx.subscribe(
+        this._subs.push(cx.subscribe_in(
             &this.jump_input,
+            window,
             move |_: &mut Self,
-                  _: Entity<InputState>,
+                  _: &Entity<InputState>,
                   event: &InputEvent,
+                  window: &mut Window,
                   cx: &mut Context<Self>| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     // 订阅回调由 `invoke_subscriber*` 以 `subscriber.update` 形式调用，
                     // 回调期间 Self 已被租借：直接 `cx.entity().read/update` 会二次租借
                     // panic。延迟到本轮 effect 结束（实体与窗口都已归还）再执行跳页。
                     let view = cx.entity();
-                    cx.defer(move |cx| Self::jump_to_page(&view, jump_wh, cx));
+                    window.defer(cx, move |window, cx| {
+                        Self::jump_to_page(&view, window, cx);
+                    });
                 }
             },
         ));
@@ -168,11 +171,7 @@ impl ExplorerView {
     /// 注意：只能以 `&Entity` + `&mut App` 调用，不能包在 `view.update` 里调
     /// （`run_query` 内部要 `read`/`update` 该 Entity，嵌套进 `update` 的可写
     /// 借用会 panic：cannot read while already being updated）。
-    pub(crate) fn ensure_first_query(
-        view: &Entity<Self>,
-        window_handle: gpui_kit::AnyWindowHandle,
-        cx: &mut App,
-    ) {
+    pub(crate) fn ensure_first_query(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let (queried, busy) = {
             let v = view.read(cx);
             (v.queried, v.busy)
@@ -180,7 +179,7 @@ impl ExplorerView {
         if queried || busy {
             return;
         }
-        Self::run_query(view, 1, window_handle, cx);
+        Self::run_query(view, 1, window, cx);
     }
 
     /// 从表单组装筛选。用户已在选择器内同步解析，失败直接返回错误信息。
@@ -222,7 +221,7 @@ impl ExplorerView {
     }
 
     /// 跳页：解析输入并夹到有效范围后查询。按钮与回车共用。
-    fn jump_to_page(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+    fn jump_to_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let (raw, total) = {
             let v = view.read(cx);
             (
@@ -231,12 +230,10 @@ impl ExplorerView {
             )
         };
         match raw.parse::<u32>() {
-            Ok(n) => Self::run_query(view, n.clamp(1, total), wh, cx),
+            Ok(n) => Self::run_query(view, n.clamp(1, total), window, cx),
             Err(_) => {
                 warn!("jump to page rejected: {raw:?}");
-                update_window(wh, cx, "跳页失败提示", |window, cx| {
-                    notify_error(window, cx, "跳页失败", "请输入有效的页码");
-                });
+                notify_error(window, cx, "跳页失败", "请输入有效的页码");
             }
         }
     }
@@ -359,32 +356,25 @@ impl ExplorerView {
 
 impl ExplorerView {
     /// 查询按钮 / 分页共用：解析筛选 → 执行查询，失败上屏。闭包里只调它。
-    fn run_query(
-        view: &Entity<Self>,
-        page: u32,
-        window_handle: gpui_kit::AnyWindowHandle,
-        cx: &mut App,
-    ) {
+    fn run_query(view: &Entity<Self>, page: u32, window: &mut Window, cx: &mut App) {
+        let window_handle = window.window_handle();
         match view.read(cx).collect_filters(cx) {
             Ok(filters) => execute_query(view.clone(), filters, page, window_handle, cx),
             Err(msg) => {
                 warn!("query rejected: {msg}");
-                update_window(window_handle, cx, "查询失败提示", |window, cx| {
-                    notify_error(window, cx, "查询失败", &msg);
-                });
+                notify_error(window, cx, "查询失败", &msg);
             }
         }
     }
 
     /// 导出 HTML：原生目录选择 → 全量查询组装 → 入队。闭包里只调它。
-    fn export_posts(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+    fn export_posts(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let wh = window.window_handle();
         let filters = match view.read(cx).collect_filters(cx) {
             Ok(f) => f,
             Err(msg) => {
                 warn!("export rejected: {msg}");
-                update_window(wh, cx, "导出失败提示", |window, cx| {
-                    notify_error(window, cx, "导出失败", &msg);
-                });
+                notify_error(window, cx, "导出失败", &msg);
                 return;
             }
         };
@@ -427,14 +417,13 @@ impl ExplorerView {
     }
 
     /// 重备份筛选结果（全量查询）。闭包里只调它。
-    fn rebackup_posts(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+    fn rebackup_posts(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let wh = window.window_handle();
         let query = match view.read(cx).collect_filters(cx) {
             Ok(f) => f.to_batch_query(),
             Err(msg) => {
                 warn!("rebackup rejected: {msg}");
-                update_window(wh, cx, "重备份启动失败提示", |window, cx| {
-                    notify_error(window, cx, "任务启动失败", &msg);
-                });
+                notify_error(window, cx, "任务启动失败", &msg);
                 return;
             }
         };
@@ -449,19 +438,13 @@ impl ExplorerView {
     }
 
     /// 重备份缺失图片（全量查询）。闭包里只调它。
-    fn rebackup_missing_images(view: &Entity<Self>, wh: gpui_kit::AnyWindowHandle, cx: &mut App) {
+    fn rebackup_missing_images(view: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let wh = window.window_handle();
         let query = match view.read(cx).collect_filters(cx) {
             Ok(f) => f.to_batch_query(),
             Err(msg) => {
                 warn!("rebackup-missing rejected: {msg}");
-                update_window(
-                    wh,
-                    cx,
-                    "缺失图重备份启动失败提示",
-                    |window, cx| {
-                        notify_error(window, cx, "任务启动失败", &msg);
-                    },
-                );
+                notify_error(window, cx, "任务启动失败", &msg);
                 return;
             }
         };

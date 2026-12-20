@@ -289,19 +289,15 @@ impl ExplorerView {
     /// 操作行（常显，不随筛选区折叠）：左组筛选动作，右组批量操作靠右边界。
     pub(super) fn render_controls(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
         let query_view = view.clone();
-        let query_window = window.window_handle();
         let clear_view = view.clone();
         let export_view = view.clone();
-        let export_window = window.window_handle();
         let rebackup_view = view.clone();
-        let rebackup_window = window.window_handle();
         let missing_view = view.clone();
-        let missing_window = window.window_handle();
         // 本地忙（乐观）或全局有任务在跑时禁用筛选。
         let busy = self.busy || self.monitor.read(cx).is_busy();
         h_flex()
@@ -318,10 +314,10 @@ impl ExplorerView {
                             .primary()
                             .label(if busy { "筛选中…" } else { "筛选" })
                             .disabled(busy)
-                            .on_click(move |_, _, cx: &mut App| {
+                            .on_click(move |_, window, cx: &mut App| {
                                 // 沿用当前页码，不强制回第 1 页。
                                 let page = query_view.read(cx).page;
-                                Self::run_query(&query_view, page, query_window, cx);
+                                Self::run_query(&query_view, page, window, cx);
                             }),
                     )
                     .child(
@@ -342,24 +338,24 @@ impl ExplorerView {
                         Button::new("export-posts")
                             .label("导出为 HTML")
                             .disabled(busy)
-                            .on_click(move |_, _, cx: &mut App| {
-                                Self::export_posts(&export_view, export_window, cx);
+                            .on_click(move |_, window, cx: &mut App| {
+                                Self::export_posts(&export_view, window, cx);
                             }),
                     )
                     .child(
                         Button::new("rebackup-posts")
                             .label("重新备份筛选结果")
                             .disabled(busy)
-                            .on_click(move |_, _, cx: &mut App| {
-                                Self::rebackup_posts(&rebackup_view, rebackup_window, cx);
+                            .on_click(move |_, window, cx: &mut App| {
+                                Self::rebackup_posts(&rebackup_view, window, cx);
                             }),
                     )
                     .child(
                         Button::new("rebackup-missing")
                             .label("重新备份缺失图片")
                             .disabled(busy)
-                            .on_click(move |_, _, cx: &mut App| {
-                                Self::rebackup_missing_images(&missing_view, missing_window, cx);
+                            .on_click(move |_, window, cx: &mut App| {
+                                Self::rebackup_missing_images(&missing_view, window, cx);
                             }),
                     ),
             )
@@ -423,12 +419,11 @@ impl ExplorerView {
     /// 底部状态行 + 分页条（仅出结果后展示）。
     pub(super) fn render_status_row(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let view = cx.entity();
         let page_view = view.clone();
-        let page_window = window.window_handle();
         let status = format!(
             "第 {} 页 / 共 {} 页",
             self.page.min(self.total_pages()),
@@ -437,7 +432,6 @@ impl ExplorerView {
         let current = self.page.min(self.total_pages()) as usize;
         let total = self.total_pages() as usize;
         let jump_view = view.clone();
-        let jump_window = window.window_handle();
         h_flex()
             .gap_3()
             .items_center()
@@ -451,14 +445,14 @@ impl ExplorerView {
                         Pagination::new("explorer-pagination")
                             .current_page(current)
                             .total_pages(total)
-                            .on_click(move |page, _, cx: &mut App| {
-                                Self::run_query(&page_view, *page as u32, page_window, cx);
+                            .on_click(move |page, window, cx: &mut App| {
+                                Self::run_query(&page_view, *page as u32, window, cx);
                             }),
                     )
                     .child(div().w(px(72.)).child(Input::new(&self.jump_input)))
                     .child(Button::new("jump-to-page").label("跳页").on_click(
-                        move |_, _, cx: &mut App| {
-                            Self::jump_to_page(&jump_view, jump_window, cx);
+                        move |_, window, cx: &mut App| {
+                            Self::jump_to_page(&jump_view, window, cx);
                         },
                     )),
             )

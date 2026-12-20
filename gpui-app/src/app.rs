@@ -49,9 +49,9 @@ impl WeibackApp {
         debug!("WeibackApp created, page={:?}", NavPage::OnlineBackup);
         let monitor = cx.new(|_| TaskMonitor::new());
         let weak = cx.entity().downgrade();
-        let on_nav: OnNav = Rc::new(move |page, _window, cx| {
+        let on_nav: OnNav = Rc::new(move |page, window, cx| {
             if let Some(this) = weak.upgrade() {
-                this.update(cx, |app, cx| app.navigate(page, cx));
+                this.update(cx, |app, cx| app.navigate(page, window, cx));
             }
         });
         Self {
@@ -70,11 +70,11 @@ impl WeibackApp {
         }
     }
 
-    pub fn navigate(&mut self, page: NavPage, cx: &mut Context<Self>) {
+    pub fn navigate(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         if self.current != page {
             self.current = page;
             debug!("navigate to {} ({:?})", page.heading(), page);
-            self.on_enter(page, cx);
+            self.on_enter(page, window, cx);
             cx.notify();
         }
     }
@@ -83,15 +83,14 @@ impl WeibackApp {
     /// 具体 `Entity` 类型与 `App`（`nav.rs` 是零依赖叶子，`PageMeta` 只放静态
     /// 元数据）；统一 `on_enter` trait / 回调表属于明确不做（见 `docs/ai/non-goals.md`）。
     /// 用穷举 `match`：新增页面时编译器强制确认进页行为。
-    fn on_enter(&mut self, page: NavPage, cx: &mut Context<Self>) {
+    fn on_enter(&mut self, page: NavPage, window: &mut Window, cx: &mut Context<Self>) {
         match page {
             NavPage::Explorer => {
                 // GPUI 视图常驻内存，构造时不再自动查询：首次进内容浏览页才查
                 // 第 1 页，避免启动即在后台拉起整页图片（查询 → 建卡 →
                 // `AsyncImage::new` 起拉取）造成卡顿。
-                let handle = self.window_handle;
                 let view = self.explorer.clone();
-                ExplorerView::ensure_first_query(&view, handle, cx);
+                ExplorerView::ensure_first_query(&view, window, cx);
             }
             NavPage::Failures => {
                 // 常驻视图不会重建：进页重查一次，任务/外部改动都能看到。
